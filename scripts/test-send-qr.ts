@@ -66,7 +66,7 @@ const largePayload = encodeSendBitcoinQR(
 assert(smallPayload.length <= MAX_STATIC_QR_CHARS, 'one-input payload stays within the static QR limit');
 assert(!sendQrNeedsAnimation(smallPayload), 'one-input payload stays a single QR string');
 const staticQr = await QRCode.toDataURL(smallPayload, {
-  errorCorrectionLevel: 'M',
+  errorCorrectionLevel: 'L',
   margin: 2,
   width: 360,
 });

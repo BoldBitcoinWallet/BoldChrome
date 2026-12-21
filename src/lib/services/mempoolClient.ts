@@ -329,11 +329,11 @@ class MempoolClient {
         if (lastResult) return lastResult;
         throw lastError;
       } finally {
-        this._inflight.delete(key);
+        this.releaseInflight(key);
       }
     })();
 
-    this._inflight.set(key, promise);
+    this.trackInflight(key, promise);
     return promise as Promise<MempoolResponse<T>>;
   }
 
@@ -436,11 +436,11 @@ class MempoolClient {
         if (lastResult) return lastResult;
         throw lastError;
       } finally {
-        this._inflight.delete(key);
+        this.releaseInflight(key);
       }
     })();
 
-    this._inflight.set(key, promise);
+    this.trackInflight(key, promise);
     return promise;
   }
 
@@ -452,79 +452,90 @@ class MempoolClient {
     body: string,
     init?: RequestInit & { timeoutMs?: number },
   ): Promise<MempoolResponse<string>> {
-    const { timeoutMs: timeoutOverride, signal: callerSignal, ...restInit } =
-      (init ?? {}) as RequestInit & { timeoutMs?: number };
-    const fetchTimeoutMs = timeoutOverride ?? DEFAULT_FETCH_TIMEOUT_MS;
-    const urls = this._getUrlsToTry(url) ?? [url];
+    const key = `\x02POST\x02${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const promise = (async (): Promise<MempoolResponse<string>> => {
+      await Promise.resolve();
+      const { timeoutMs: timeoutOverride, signal: callerSignal, ...restInit } =
+        (init ?? {}) as RequestInit & { timeoutMs?: number };
+      const fetchTimeoutMs = timeoutOverride ?? DEFAULT_FETCH_TIMEOUT_MS;
+      const urls = this._getUrlsToTry(url) ?? [url];
 
-    let lastResult: MempoolResponse<string> | null = null;
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt < urls.length; attempt++) {
-      const tryUrl = urls[attempt];
-      const timeoutController = new AbortController();
-      const timeoutId = setTimeout(
-        () => timeoutController.abort(),
-        fetchTimeoutMs,
-      );
-      const timeAndCaller = combineSignals(
-        callerSignal as AbortSignal | undefined,
-        timeoutController.signal,
-      );
-      const startedAt = Date.now();
+      let lastResult: MempoolResponse<string> | null = null;
+      let lastError: unknown = null;
 
       try {
-        const res = await fetch(tryUrl, {
-          ...restInit,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'text/plain',
-            ...restInit.headers,
-          },
-          body,
-          signal: timeAndCaller,
-        });
-        clearTimeout(timeoutId);
-        observeAttempt(startedAt, { ok: res.ok, status: res.status }, tryUrl);
+        for (let attempt = 0; attempt < urls.length; attempt++) {
+          const tryUrl = urls[attempt];
+          const timeoutController = new AbortController();
+          const timeoutId = setTimeout(
+            () => timeoutController.abort(),
+            fetchTimeoutMs,
+          );
+          const timeAndCaller = combineSignals(
+            callerSignal as AbortSignal | undefined,
+            timeoutController.signal,
+          );
+          const startedAt = Date.now();
 
-        if (res.ok) {
-          const data = await res.text();
-          return { ok: true, status: res.status, data };
+          try {
+            const res = await fetch(tryUrl, {
+              ...restInit,
+              method: 'POST',
+              headers: {
+                'Content-Type': 'text/plain',
+                ...restInit.headers,
+              },
+              body,
+              signal: timeAndCaller,
+            });
+            clearTimeout(timeoutId);
+            observeAttempt(startedAt, { ok: res.ok, status: res.status }, tryUrl);
+
+            if (res.ok) {
+              const data = await res.text();
+              return { ok: true, status: res.status, data };
+            }
+
+            const errText = await res.text().catch(() => '');
+            const out: MempoolResponse<string> = {
+              ok: false,
+              status: res.status,
+              data: errText,
+            };
+            lastResult = out;
+
+            if (attempt < urls.length - 1) {
+              const doFailover =
+                res.status >= 500 ||
+                res.status === 429 ||
+                (urls.length > 1 && !res.ok);
+              if (doFailover) continue;
+            }
+            return out;
+          } catch (err) {
+            clearTimeout(timeoutId);
+            lastError = err;
+            observeAttempt(
+              startedAt,
+              { ok: false, timeout: isAbortOrTimeout(err), status: 0 },
+              tryUrl,
+            );
+            if ((callerSignal as AbortSignal | undefined)?.aborted) {
+              throw err;
+            }
+            if (attempt < urls.length - 1) continue;
+          }
         }
 
-        const errText = await res.text().catch(() => '');
-        const out: MempoolResponse<string> = {
-          ok: false,
-          status: res.status,
-          data: errText,
-        };
-        lastResult = out;
-
-        if (attempt < urls.length - 1) {
-          const doFailover =
-            res.status >= 500 ||
-            res.status === 429 ||
-            (urls.length > 1 && !res.ok);
-          if (doFailover) continue;
-        }
-        return out;
-      } catch (err) {
-        clearTimeout(timeoutId);
-        lastError = err;
-        observeAttempt(
-          startedAt,
-          { ok: false, timeout: isAbortOrTimeout(err), status: 0 },
-          tryUrl,
-        );
-        if ((callerSignal as AbortSignal | undefined)?.aborted) {
-          throw err;
-        }
-        if (attempt < urls.length - 1) continue;
+        if (lastResult) return lastResult;
+        throw lastError;
+      } finally {
+        this.releaseInflight(key);
       }
-    }
+    })();
 
-    if (lastResult) return lastResult;
-    throw lastError;
+    this.trackInflight(key, promise);
+    return promise;
   }
 
   invalidate(urlPrefix: string): void {
@@ -554,6 +565,38 @@ class MempoolClient {
 
   get inflightCount(): number {
     return this._inflight.size;
+  }
+
+  private readonly _activityListeners = new Set<(count: number) => void>();
+
+  private trackInflight(key: string, promise: Promise<unknown>): void {
+    this._inflight.set(key, promise as Promise<MempoolResponse<unknown>>);
+    this.emitActivity();
+  }
+
+  private releaseInflight(key: string): void {
+    this._inflight.delete(key);
+    this.emitActivity();
+  }
+
+  private emitActivity(): void {
+    const count = this._inflight.size;
+    for (const listener of this._activityListeners) {
+      try {
+        listener(count);
+      } catch {
+        // A subscriber must not stop the others.
+      }
+    }
+  }
+
+  /** Fires with the number of mempool requests currently in flight. */
+  subscribeActivity(listener: (count: number) => void): () => void {
+    this._activityListeners.add(listener);
+    listener(this._inflight.size);
+    return () => {
+      this._activityListeners.delete(listener);
+    };
   }
 }
 

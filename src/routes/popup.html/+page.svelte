@@ -322,11 +322,9 @@
           </div>
         {:else if screen === 'need-descriptors'}
           <div class="panel-stack">
-            <h1>{$walletStore.network === 'testnet' ? 'Testnet4' : 'Mainnet'} descriptors needed</h1>
-            <p>
-              Switch Bold on the phone to {$walletStore.network === 'testnet' ? 'Testnet4' : 'Mainnet'},
-              then scan the output descriptors for this wallet.
-            </p>
+            <h1>
+              Switch Bold on the phone to {$walletStore.network === 'testnet' ? 'Testnet4' : 'Mainnet'} and scan this wallet’s output descriptor.
+            </h1>
             <button class="btn-primary" on:click={() => (panel = 'descriptor')}>
               Scan output descriptor
             </button>
@@ -352,7 +350,7 @@
   {/if}
 
   {#if panel}
-    <PanelDialog title={titles[panel]} onClose={closePanel} busy={saving}>
+    <PanelDialog title={titles[panel]} onClose={closePanel} busy={saving} refreshing={refreshing || saving}>
       {#if panel === 'settings'}
         <WalletSettingsSheet
           {addressType}

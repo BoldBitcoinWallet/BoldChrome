@@ -28,6 +28,8 @@ export interface StorageData {
   sessionToken?: string;
   pairedAt?: string;
   pairedDevices?: string; // JSON stringified
+  /** Last extension bind code. Cleared on unpair. */
+  boldBindPairingCode?: string;
 
   // Settings
   currency: string; // e.g. 'USD', 'EUR', 'GBP'
@@ -43,6 +45,9 @@ export interface StorageData {
 
   // HD wallet state (gap-limit discovery results)
   hdState?: string; // JSON stringified HdState
+  /** Capped activity list plus per-address cursors, keyed by address type. */
+  txHistoryMainnet?: string;
+  txHistoryTestnet?: string;
 
   // PIN lock (extension)
   pinHash?: string; // SHA-256 hash of PIN, never store raw PIN

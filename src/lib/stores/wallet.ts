@@ -1,9 +1,21 @@
 import { writable, derived } from 'svelte/store';
 import { storage } from '../services/storage';
+import { deviceStore } from './device';
 import { blockchain } from '../services/blockchain';
 import { isTestnetNetworkKey } from '../services/mempoolApiBase';
 import { hdWallet, type DerivedAddress as HDDerivedAddress, type HdState, type HDWalletConfig, type AccountXpubs, type AddressType, GAP_LIMIT } from '../services/hdwallet';
 import { parseOutputDescriptor, masterFingerprintFromPubKey, type ParsedOutputDescriptor } from '../services/outputDescriptor';
+import {
+  clearTxHistory,
+  cursorAfterPage,
+  hasOpenCursor,
+  loadTxHistory,
+  mergeTransactions,
+  reconcileCursors,
+  saveTxHistory,
+  TX_HISTORY_CAP,
+  type TxCursorMap,
+} from '../services/txHistory';
 
 const HD_DISCOVERY_STALE_MS = 2 * 60 * 60 * 1000; // 2 hours
 
@@ -60,6 +72,8 @@ export interface WalletState {
   transactions: Transaction[];
   lastTxUpdate: number;
   hasMoreTransactions: boolean;
+  /** Per-address Esplora cursor. Null means that address has no older page. */
+  txCursors: TxCursorMap;
 
   // Tagged UTXOs (each knows its source address + derivation path)
   utxos: TaggedUTXO[];
@@ -82,6 +96,7 @@ const initialState: WalletState = {
   transactions: [],
   lastTxUpdate: 0,
   hasMoreTransactions: true,
+  txCursors: {},
   utxos: [],
   isLoading: false,
   isLoadingMoreTransactions: false,
@@ -109,7 +124,10 @@ export const addressTypeUISelection = writable<AddressTypeOption | null>(null);
  * Reset wallet to unpaired state (clear pairing data from storage and store)
  */
 export async function resetWallet() {
+  // In-flight refresh or paging must not write the wallet back after this.
+  refreshGeneration += 1;
   blockchain.setProviderEntries([]);
+  blockchain.clearCache();
   await storage.remove([
     'publicKey',
     'chainCode',
@@ -121,8 +139,18 @@ export async function resetWallet() {
     'hdState',
     'network',
     'pairedDevices',
-    'pinHash'
+    'pinHash',
+    'sessionToken',
+    'pairedAt',
+    'keyshare',
+    'devicePrivateKey',
+    'mempoolProvidersMainnet',
+    'mempoolProvidersTestnet',
+    'mempoolMainnetUrl',
+    'mempoolProvidersChosen',
+    'boldBindPairingCode',
   ]);
+  await clearTxHistory();
   walletStore.set({
     ...initialState,
     address: '',
@@ -133,12 +161,23 @@ export async function resetWallet() {
     hdState: undefined,
     btc: '0',
     usd: '0',
+    lastBalanceUpdate: 0,
     transactions: [],
+    lastTxUpdate: 0,
+    hasMoreTransactions: false,
+    txCursors: {},
     utxos: [],
     isLoading: false,
-    error: undefined
+    isLoadingMoreTransactions: false,
+    error: undefined,
+    pairedDevices: [],
   });
   addressTypeUISelection.set(null);
+  deviceStore.update(store => ({
+    ...store,
+    pairedDevices: [],
+    pairing: { isPaired: false, pairingStatus: 'idle' },
+  }));
 }
 
 /**
@@ -169,6 +208,7 @@ export async function initializeWalletStore() {
     hdState,
     network
   }));
+  await hydrateTxHistory();
 }
 
 async function readWalletNetwork(): Promise<WalletState['network']> {
@@ -504,6 +544,7 @@ export async function clearPairingData() {
     'network',
     'pairedDevices',
   ]);
+  await clearTxHistory();
   walletStore.update(state => ({
     ...state,
     address: '',
@@ -516,6 +557,8 @@ export async function clearPairingData() {
     btc: '0',
     usd: '0',
     transactions: [],
+    txCursors: {},
+    hasMoreTransactions: true,
     utxos: [],
   }));
 }
@@ -560,7 +603,33 @@ export async function importOutputDescriptor(raw: string): Promise<ParsedOutputD
   return parsed;
 }
 
-export async function importOutputDescriptors(raws: string[]): Promise<void> {
+async function saveAccountXpubs(
+  network: WalletState['network'],
+  xpubs: AccountXpubs,
+  activate: boolean,
+): Promise<void> {
+  if (!Object.keys(xpubs).length) return;
+  const raw = JSON.stringify(xpubs);
+  await storage.set(accountXpubsStorageKey(network), raw);
+  if (activate) await storage.set('accountXpubs', raw);
+}
+
+function networkFromDescriptors(
+  raws: string[] | undefined,
+): WalletState['network'] | undefined {
+  const raw = raws?.map(item => item.trim()).find(Boolean);
+  if (!raw) return undefined;
+  try {
+    return parseOutputDescriptor(raw).network;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function importOutputDescriptors(
+  raws: string[],
+  activeRaws?: string[],
+): Promise<void> {
   const descriptors = raws.map(r => r.trim()).filter(Boolean);
   if (!descriptors.length) {
     throw new Error('Bind QR did not include a watch-only output descriptor');
@@ -570,16 +639,8 @@ export async function importOutputDescriptors(raws: string[]): Promise<void> {
     throw new Error('Bind the Bold mobile wallet first, then import output descriptors.');
   }
   const expectedFingerprint = masterFingerprintFromPubKey(publicKey);
-  let network: 'mainnet' | 'testnet' | undefined;
   const parsedDescriptors = descriptors.map(raw => parseOutputDescriptor(raw));
-  for (const parsed of parsedDescriptors) {
-    if (network && network !== parsed.network) {
-      throw new Error('The bind response contains descriptors from different networks.');
-    }
-    network = parsed.network;
-  }
-  const existing = (network ? await loadAccountXpubs(network) : await loadAccountXpubs()) || {};
-  const accountXpubs: AccountXpubs = { ...existing };
+  const byNetwork = new Map<WalletState['network'], AccountXpubs>();
 
   for (const parsed of parsedDescriptors) {
     if (parsed.fingerprint !== expectedFingerprint) {
@@ -587,20 +648,34 @@ export async function importOutputDescriptors(raws: string[]): Promise<void> {
         'This output descriptor does not match the bound wallet. Scan a descriptor from the same Bold app.'
       );
     }
-    accountXpubs[parsed.addressType] = parsed.accountXpub;
+    const current = byNetwork.get(parsed.network) || {};
+    current[parsed.addressType] = parsed.accountXpub;
+    byNetwork.set(parsed.network, current);
   }
 
-  if (network) {
-    await persistAccountXpubs(network, accountXpubs);
-    await storage.set('network', network);
-    blockchain.setNetwork(network);
-  } else {
-    await storage.set('accountXpubs', JSON.stringify(accountXpubs));
+  let active = networkFromDescriptors(activeRaws);
+  if (active && !byNetwork.has(active)) active = undefined;
+  if (!active && byNetwork.size === 1) active = [...byNetwork.keys()][0];
+  const storedNetwork = await readWalletNetwork();
+  if (!active && byNetwork.has(storedNetwork)) active = storedNetwork;
+  if (!active && byNetwork.has('mainnet')) active = 'mainnet';
+  if (!active) active = [...byNetwork.keys()][0];
+  if (!active) {
+    throw new Error('Bind QR did not include a watch-only output descriptor');
   }
+
+  for (const [network, xpubs] of byNetwork) {
+    const existing = (await loadAccountXpubs(network)) || {};
+    await saveAccountXpubs(network, { ...existing, ...xpubs }, network === active);
+  }
+
+  await storage.set('network', active);
+  blockchain.setNetwork(active);
+  const accountXpubs = (await loadAccountXpubs(active)) || byNetwork.get(active);
   walletStore.update(state => ({
     ...state,
     accountXpubs,
-    network: network || state.network,
+    network: active,
   }));
   await deriveInitialAddresses();
 }
@@ -702,7 +777,13 @@ export async function runHdDiscovery(force = false, overrideAddressType?: 'segwi
   walletStore.update(s => ({
     ...s,
     ...(s.hdState?.addressType !== addressType && {
-      btc: '0', usd: '0', lastBalanceUpdate: 0, transactions: [], utxos: []
+      btc: '0',
+      usd: '0',
+      lastBalanceUpdate: 0,
+      transactions: [],
+      txCursors: {},
+      hasMoreTransactions: true,
+      utxos: [],
     }),
     hdState: newHdState
   }));
@@ -728,6 +809,7 @@ async function clearActiveChainState(): Promise<void> {
     transactions: [],
     lastTxUpdate: 0,
     hasMoreTransactions: true,
+    txCursors: {},
     utxos: [],
     isLoading: false,
     error: undefined,
@@ -852,6 +934,50 @@ export function getNextChangeAddress(): DerivedAddress | null {
   return addr ? { ...addr, type: state.hdState.addressType, chain: 'change' } : null;
 }
 
+function activeAddressType(state: WalletState): string | undefined {
+  return state.hdState?.addressType ?? state.addresses[0]?.type;
+}
+
+async function hydrateTxHistory(): Promise<void> {
+  const state = getStoreValue();
+  if (state.transactions.length) return;
+  const addressType = activeAddressType(state);
+  if (!addressType) return;
+  const saved = await loadTxHistory(state.network, addressType);
+  if (!saved?.transactions.length) return;
+  walletStore.update(current => {
+    if (
+      current.transactions.length ||
+      current.network !== state.network ||
+      activeAddressType(current) !== addressType
+    ) {
+      return current;
+    }
+    const txCursors: TxCursorMap = {};
+    for (const addr of current.addresses) {
+      if (addr.address in saved.cursors) txCursors[addr.address] = saved.cursors[addr.address];
+    }
+    return {
+      ...current,
+      transactions: saved.transactions,
+      txCursors,
+      hasMoreTransactions: hasOpenCursor(txCursors),
+      lastTxUpdate: saved.savedAt,
+    };
+  });
+}
+
+async function persistTxHistory(state: WalletState): Promise<void> {
+  const addressType = activeAddressType(state);
+  if (!addressType) return;
+  await saveTxHistory(state.network, {
+    addressType,
+    transactions: state.transactions,
+    cursors: state.txCursors,
+    savedAt: state.lastTxUpdate || Date.now(),
+  });
+}
+
 function getStoreValue(): WalletState {
   let val: WalletState = initialState;
   walletStore.subscribe(s => { val = s; })();
@@ -922,7 +1048,12 @@ function mapRawTxMultiAddress(tx: any, walletAddresses: Set<string>): Transactio
  * Aggregates balance, transactions, and UTXOs across all HD addresses.
  */
 export async function refreshWalletData() {
+  const generation = ++refreshGeneration;
   const { addresses, network } = getStoreValue();
+  const stale = () =>
+    generation !== refreshGeneration ||
+    getStoreValue().addresses !== addresses ||
+    getStoreValue().network !== network;
   if (!addresses.length) {
     walletStore.update(state => ({
       ...state,
@@ -936,6 +1067,7 @@ export async function refreshWalletData() {
   walletStore.update(state => ({
     ...state, isLoading: true, error: undefined
   }));
+  await hydrateTxHistory();
   const allAddressStrings = new Set(addresses.map(a => a.address));
 
   try {
@@ -956,22 +1088,19 @@ export async function refreshWalletData() {
     const price = await blockchain.getBitcoinPrice();
     const balanceUSD = (parseFloat(balanceBTC) * price).toFixed(2);
 
-    // Aggregate transactions, dedup by txid
-    const txMap = new Map<string, Transaction>();
-    let hasMoreTransactions = false;
+    const fresh: Transaction[] = [];
+    const seen = new Set<string>();
+    const firstCursors: TxCursorMap = {};
     for (const addr of addresses) {
       checkLookupNetwork(network);
       const txHistory = await blockchain.getTransactions(addr.address);
-      // Esplora returns at most 25 confirmed transactions per address page.
-      if (txHistory.filter(tx => tx.status.confirmed).length >= 25) hasMoreTransactions = true;
+      firstCursors[addr.address] = cursorAfterPage(txHistory);
       for (const rawTx of txHistory) {
-        if (!txMap.has(rawTx.txid)) {
-          txMap.set(rawTx.txid, mapRawTxMultiAddress(rawTx, allAddressStrings));
-        }
+        if (seen.has(rawTx.txid)) continue;
+        seen.add(rawTx.txid);
+        fresh.push(mapRawTxMultiAddress(rawTx, allAddressStrings));
       }
     }
-    const transactions = Array.from(txMap.values())
-      .sort((a, b) => b.timestamp - a.timestamp);
 
     // Aggregate UTXOs with address/path tagging
     const taggedUtxos: TaggedUTXO[] = [];
@@ -991,81 +1120,152 @@ export async function refreshWalletData() {
     }
 
     checkLookupNetwork(network);
-    if (getStoreValue().addresses !== addresses) return;
-    walletStore.update(state => ({
-      ...state,
-      btc: balanceBTC,
-      usd: balanceUSD,
-      lastBalanceUpdate: Date.now(),
-      transactions,
-      lastTxUpdate: Date.now(),
-      hasMoreTransactions,
-      utxos: taggedUtxos,
-      isLoading: false,
-      error: undefined
-    }));
+    if (stale()) {
+      if (generation === refreshGeneration) {
+        walletStore.update(state => ({ ...state, isLoading: false }));
+      }
+      return;
+    }
+    const updatedAt = Date.now();
+    let saved: WalletState | null = null;
+    walletStore.update(state => {
+      if (generation !== refreshGeneration) return state;
+      if (state.addresses !== addresses || state.network !== network) {
+        return { ...state, isLoading: false };
+      }
+      const merged = mergeTransactions(state.transactions, fresh);
+      const txCursors = reconcileCursors(
+        addresses.map(addr => addr.address),
+        state.txCursors,
+        firstCursors,
+        new Set(merged.map(tx => tx.txid)),
+      );
+      const next = {
+        ...state,
+        btc: balanceBTC,
+        usd: balanceUSD,
+        lastBalanceUpdate: updatedAt,
+        transactions: merged,
+        lastTxUpdate: updatedAt,
+        txCursors,
+        hasMoreTransactions: hasOpenCursor(txCursors),
+        utxos: taggedUtxos,
+        isLoading: false,
+        error: undefined,
+      };
+      saved = next;
+      return next;
+    });
+    if (saved && !stale()) await persistTxHistory(saved);
   } catch {
-    if (getStoreValue().addresses !== addresses) return;
+    if (generation !== refreshGeneration) return;
     walletStore.update(state => ({
       ...state,
       isLoading: false,
-      error: 'Could not refresh all wallet data. Check your network providers.'
+      ...(state.addresses === addresses && state.network === network
+        ? { error: 'Could not refresh all wallet data. Check your network providers.' }
+        : {}),
     }));
   }
 }
 
+/** One older page at a time, even if scroll events arrive together. */
+let paging = false;
+/** A newer refresh owns the loading flag. A stale run must not clear it. */
+let refreshGeneration = 0;
+
 /**
- * Fetch more transactions (paging), appending to the list.
+ * Fetch the next Esplora page for each address that still has its own cursor.
+ * A failed address keeps its cursor so the list can be retried.
  */
 export async function fetchMoreTransactions() {
-  const { addresses, network, transactions } = getStoreValue();
-  const lastTxid = transactions[transactions.length - 1]?.txid;
-  if (!addresses.length || !lastTxid) {
-    walletStore.update(state => ({ ...state, isLoadingMoreTransactions: false, hasMoreTransactions: false }));
+  if (paging || getStoreValue().isLoading) return;
+  const generation = refreshGeneration;
+  const { addresses, network, txCursors } = getStoreValue();
+  const open = addresses.filter(addr => txCursors[addr.address]);
+  if (!addresses.length || !open.length) {
+    walletStore.update(state => ({
+      ...state,
+      isLoadingMoreTransactions: false,
+      hasMoreTransactions: false,
+    }));
     return;
   }
 
   if (!(await prepareWalletLookups(network))) return;
+  if (generation !== refreshGeneration) return;
+  paging = true;
   walletStore.update(state => ({ ...state, isLoadingMoreTransactions: true }));
   const allAddressStrings = new Set(addresses.map(a => a.address));
 
   try {
-    const txMap = new Map<string, Transaction>();
-    for (const addr of addresses) {
+    const fresh: Transaction[] = [];
+    const seen = new Set<string>();
+    const advanced: TxCursorMap = {};
+    let failed = 0;
+    for (const addr of open) {
       checkLookupNetwork(network);
+      const cursor = txCursors[addr.address];
+      if (!cursor) continue;
       try {
-        const nextPage = await blockchain.getTransactions(addr.address, lastTxid);
-        for (const rawTx of nextPage) {
-          if (!txMap.has(rawTx.txid)) {
-            txMap.set(rawTx.txid, mapRawTxMultiAddress(rawTx, allAddressStrings));
-          }
+        const page = await blockchain.getTransactions(addr.address, cursor);
+        advanced[addr.address] = cursorAfterPage(page);
+        for (const rawTx of page) {
+          if (seen.has(rawTx.txid)) continue;
+          seen.add(rawTx.txid);
+          fresh.push(mapRawTxMultiAddress(rawTx, allAddressStrings));
         }
-      } catch {
-        // Skip on error
+      } catch (error) {
+        failed += 1;
+        console.error('[Wallet] Fetch more transactions error:', error);
       }
     }
 
-    const newTransactions = Array.from(txMap.values())
-      .sort((a, b) => b.timestamp - a.timestamp);
-
     checkLookupNetwork(network);
+    if (failed === open.length) {
+      walletStore.update(state => ({ ...state, isLoadingMoreTransactions: false }));
+      return;
+    }
+
+    let saved: WalletState | null = null;
     walletStore.update(state => {
-      const existingIds = new Set(state.transactions.map(t => t.txid));
-      const appended = newTransactions.filter(t => !existingIds.has(t.txid));
-      return {
+      if (generation !== refreshGeneration) {
+        return { ...state, isLoadingMoreTransactions: false };
+      }
+      if (state.network !== network) return { ...state, isLoadingMoreTransactions: false };
+      const txCursorsNext: TxCursorMap = { ...state.txCursors };
+      for (const [address, cursor] of Object.entries(advanced)) {
+        if (state.txCursors[address] === txCursors[address]) txCursorsNext[address] = cursor;
+      }
+      const transactions = mergeTransactions(state.transactions, fresh);
+      const capped =
+        transactions.length >= TX_HISTORY_CAP && transactions.length <= state.transactions.length;
+      const nextCursors = capped
+        ? Object.fromEntries(addresses.map(addr => [addr.address, null]))
+        : txCursorsNext;
+      const next = {
         ...state,
-        transactions: [...state.transactions, ...appended],
+        transactions,
+        txCursors: nextCursors,
         lastTxUpdate: Date.now(),
-        hasMoreTransactions: newTransactions.length > 0,
-        isLoadingMoreTransactions: false
+        hasMoreTransactions: !capped && hasOpenCursor(nextCursors),
+        isLoadingMoreTransactions: false,
       };
+      saved = next;
+      return next;
     });
+    if (saved && generation === refreshGeneration) await persistTxHistory(saved);
   } catch (error) {
     console.error('[Wallet] Fetch more transactions error:', error);
+    if (generation !== refreshGeneration) {
+      walletStore.update(state => ({ ...state, isLoadingMoreTransactions: false }));
+      return;
+    }
     walletStore.update(state => ({
       ...state,
       isLoadingMoreTransactions: false,
-      hasMoreTransactions: false
     }));
+  } finally {
+    paging = false;
   }
 }

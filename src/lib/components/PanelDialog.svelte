@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
+  import NetworkActivityBar from '$lib/components/NetworkActivityBar.svelte';
+
   export let title: string;
   export let onClose: () => void;
   export let busy = false;
+  export let refreshing = false;
   let dialog: HTMLDialogElement;
   let body: HTMLDivElement;
   let heading: HTMLHeadingElement;
@@ -45,6 +48,7 @@
         <path d="M6 6l12 12M18 6 6 18" />
       </svg>
     </button>
+    <NetworkActivityBar {refreshing} />
   </div>
   <div class="dialog-body" bind:this={body}><slot /></div>
 </dialog>
@@ -72,6 +76,7 @@
     backdrop-filter: blur(3px);
   }
   .dialog-head {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;

@@ -314,7 +314,7 @@ class QRService {
 
     try {
       if (!sendQrNeedsAnimation(payload)) {
-        const dataUrl = await this.generatePlainQR(payload, 'M');
+        const dataUrl = await this.generatePlainQR(payload, 'L');
 
         this.currentSession.set({
           id,
@@ -361,7 +361,11 @@ class QRService {
       // Combined Spec v2 bind QR: ciphertext + watch-only descriptors in one scan
       const combinedBind = typeof qrText === 'string' ? parseBoldBindQrPayload(qrText) : null;
       if (combinedBind) {
-        const pairingData = await this.completeBoldBind(combinedBind.responseBase64, combinedBind.descriptors);
+        const pairingData = await this.completeBoldBind(
+          combinedBind.responseBase64,
+          combinedBind.descriptors,
+          combinedBind.activeDescriptors,
+        );
         return { type: 'pairing_response', data: pairingData };
       }
 
@@ -800,7 +804,11 @@ class QRService {
    * Spec v2 requires watch-only descriptors in that same QR so bind stays two scans.
    * Legacy 67-byte responses still carry master chaincode and can derive without descriptors.
    */
-  private async completeBoldBind(responseBase64: string, descriptors: string[] | null) {
+  private async completeBoldBind(
+    responseBase64: string,
+    descriptors: string[] | null,
+    activeDescriptors?: string[],
+  ) {
     const code = await this.readStoredPairingCode();
     const result = parseExtensionResponse(responseBase64, code);
     if (!result.valid) {
@@ -826,7 +834,7 @@ class QRService {
 
     if (descriptors && descriptors.length) {
       try {
-        await importOutputDescriptors(descriptors);
+        await importOutputDescriptors(descriptors, activeDescriptors);
       } catch (error) {
         await clearPairingData();
         throw error;

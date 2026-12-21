@@ -158,12 +158,29 @@ export function isBoldBindResponse(qrText: string): boolean {
 
 export type BoldBindQrPayload = {
   responseBase64: string;
+  /** Current network first, then the other network when the phone included it. */
   descriptors: string[];
+  /** Descriptors from `d`: the network the phone was on while binding. */
+  activeDescriptors: string[];
 };
 
+type BindDescriptorBag = {
+  legacy?: string;
+  segwitNative?: string;
+  segwitCompatible?: string;
+};
+
+function descriptorValues(bag: BindDescriptorBag | undefined): string[] {
+  return [bag?.segwitNative, bag?.segwitCompatible, bag?.legacy].filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  );
+}
+
 /**
- * Combined Spec v2 bind QR: JSON { t:'boldbind', v:2, r, d:{legacy,segwitNative,segwitCompatible} }.
- * One scan back from the phone carries bind proof plus watch-only descriptors.
+ * Combined Spec v2 bind QR:
+ * { t:'boldbind', v:2, r, d:{...current network}, dn?:{...other network} }.
+ * One scan back from the phone carries bind proof plus both networks.
+ * Older extensions ignore `dn` and still import `d`.
  */
 export function parseBoldBindQrPayload(qrText: string): BoldBindQrPayload | null {
   let s = qrText.trim();
@@ -178,21 +195,19 @@ export function parseBoldBindQrPayload(qrText: string): BoldBindQrPayload | null
       t?: string;
       v?: number | string;
       r?: string;
-      d?: {
-        legacy?: string;
-        segwitNative?: string;
-        segwitCompatible?: string;
-      };
+      d?: BindDescriptorBag;
+      dn?: BindDescriptorBag;
     };
     if (parsed?.t !== 'boldbind' || Number(parsed?.v) !== 2 || typeof parsed.r !== 'string') {
       return null;
     }
-    const descriptors = [
-      parsed.d?.segwitNative,
-      parsed.d?.segwitCompatible,
-      parsed.d?.legacy,
-    ].filter((d): d is string => typeof d === 'string' && d.trim().length > 0);
-    return { responseBase64: parsed.r, descriptors };
+    const activeDescriptors = descriptorValues(parsed.d);
+    const otherDescriptors = descriptorValues(parsed.dn);
+    return {
+      responseBase64: parsed.r,
+      descriptors: [...activeDescriptors, ...otherDescriptors],
+      activeDescriptors,
+    };
   } catch {
     return null;
   }

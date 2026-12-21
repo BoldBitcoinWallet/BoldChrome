@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { afterUpdate, onDestroy } from 'svelte';
   import {
     walletStore,
     fetchMoreTransactions,
@@ -25,7 +25,29 @@
   let hidden = false;
   let feedback = '';
   let timer: ReturnType<typeof setTimeout>;
+  let scroller: HTMLDivElement;
+  let overflows = false;
+  let seenCount = 0;
   onDestroy(() => clearTimeout(timer));
+
+  afterUpdate(() => {
+    overflows = !!scroller && scroller.scrollHeight > scroller.clientHeight + 8;
+  });
+
+  function onActivityScroll() {
+    if (!scroller || scroller.scrollTop <= 0) return;
+    overflows = scroller.scrollHeight > scroller.clientHeight + 8;
+    if (!overflows || !$walletStore.hasMoreTransactions || $walletStore.isLoadingMoreTransactions) return;
+    const remaining = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (remaining < 160) void fetchMoreTransactions();
+  }
+
+  // After a page actually grows the list, keep going while the user is still at the bottom.
+  $: if ($walletStore.transactions.length !== seenCount) {
+    const grew = $walletStore.transactions.length > seenCount && seenCount > 0;
+    seenCount = $walletStore.transactions.length;
+    if (grew && !$walletStore.isLoadingMoreTransactions) queueMicrotask(onActivityScroll);
+  }
   $: balance = Number($walletStore.btc);
   $: money = new Intl.NumberFormat(undefined, { style: 'currency', currency });
   $: error = syncError || $walletStore.error;
@@ -51,7 +73,7 @@
   }
 </script>
 
-<div class="wallet">
+<div class="wallet" bind:this={scroller} on:scroll={onActivityScroll}>
   <section class="balance-card" aria-label="Wallet balance">
     <div class="heading">
       <h1 class="eyebrow">Bitcoin balance</h1>
@@ -78,7 +100,7 @@
       {hidden
         ? '••••'
         : firstLoad
-          ? 'Updating balance…'
+          ? '—'
           : error
             ? 'Balance may be out of date'
             : rate
@@ -121,7 +143,6 @@
   <section aria-label="Recent transactions">
     <div class="heading">
       <h2>Activity</h2>
-      <span class="hint" role="status">{syncing ? 'Updating…' : ''}</span>
     </div>
     {#if $walletStore.transactions.length}
       <ul>
@@ -166,14 +187,15 @@
           </li>
         {/each}
       </ul>
-      {#if $walletStore.hasMoreTransactions}
-        <button
-          class="btn-quiet more"
-          on:click={() => fetchMoreTransactions()}
-          disabled={$walletStore.isLoadingMoreTransactions}
-        >
-          {$walletStore.isLoadingMoreTransactions ? 'Loading…' : 'Load more'}
-        </button>
+      {#if $walletStore.isLoadingMoreTransactions}
+        <p class="hint more" role="status">Loading…</p>
+      {:else if !$walletStore.hasMoreTransactions}
+        <p class="end">
+          No more transactions
+          <small>{$walletStore.transactions.length} in total</small>
+        </p>
+      {:else if !overflows}
+        <button class="btn-quiet more" on:click={() => fetchMoreTransactions()}>Load more</button>
       {/if}
     {:else if !syncing && !error}
       <div class="empty">
@@ -330,6 +352,12 @@
   .more {
     display: flex;
     margin: 8px auto;
+    font-size: 13px;
+  }
+  .end {
+    margin: 12px 0 4px;
+    text-align: center;
+    color: var(--muted);
     font-size: 13px;
   }
 </style>

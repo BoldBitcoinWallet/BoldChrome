@@ -14,7 +14,7 @@
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"verify": "node verify-setup.cjs",
 		"test:panel": "tsx scripts/test-panel.ts",
-		"test": "tsx scripts/test-bind-v2.ts && tsx scripts/test-mempool-providers.ts && tsx scripts/test-send-preview.ts && tsx scripts/test-send-qr.ts && tsx scripts/test-network.ts"
+		"test": "tsx scripts/test-bind-v2.ts && tsx scripts/test-mempool-providers.ts && tsx scripts/test-send-preview.ts && tsx scripts/test-send-qr.ts && tsx scripts/test-network.ts && tsx scripts/test-tx-history.ts"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "^7.0.0",

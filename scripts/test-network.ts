@@ -127,4 +127,12 @@ assert(get(walletStore).address.startsWith('tb1'), 'imported testnet descriptor 
 assert((await switchNetwork('mainnet')) === 'ready', 'stored mainnet xpubs restore the original chain');
 assert(get(walletStore).address.startsWith('bc1'), 'switching back derives the mainnet address again');
 
+await updateWalletFromPairing({ publicKey, network: 'mainnet' });
+await importOutputDescriptors([descriptor(0), descriptor(1)], [descriptor(0)]);
+assert(get(walletStore).network === 'mainnet', 'bind stays on the phone network');
+assert(get(walletStore).accountXpubs?.['segwit-native']?.startsWith('xpub'), 'active set is mainnet');
+assert((await switchNetwork('testnet')) === 'ready', 'one bind stores both networks');
+assert(get(walletStore).address.startsWith('tb1'), 'stored testnet descriptor derives tb1');
+assert((await switchNetwork('mainnet')) === 'ready', 'stored mainnet descriptor is still there');
+
 console.log('Network switch fixtures passed.');

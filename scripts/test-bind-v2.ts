@@ -112,6 +112,17 @@ const combinedQr = JSON.stringify({
 const combined = parseBoldBindQrPayload(combinedQr);
 assert(combined?.responseBase64 === specV2, 'Combined bind QR should carry Spec v2 ciphertext');
 assert(combined?.descriptors[0] === descriptor, 'Combined bind QR should carry the descriptor');
+assert(combined?.activeDescriptors[0] === descriptor, 'Active descriptors stay the phone network');
+const bothNetworks = parseBoldBindQrPayload(JSON.stringify({
+  t: 'boldbind',
+  v: 2,
+  r: specV2,
+  d: { segwitNative: descriptor },
+  dn: { segwitNative: 'wpkh([abcd1234/84\'/1\'/0\']tpubTEST/0/*)#checksum' },
+}));
+assert(bothNetworks?.descriptors.length === 2, 'Bind QR should carry both networks');
+assert(bothNetworks?.activeDescriptors.length === 1, 'Phone network stays the active descriptor set');
+assert(bothNetworks?.descriptors[1].includes('tpubTEST'), 'Other network rides in dn');
 const wrappedCombined = parseBoldBindQrPayload(`prefix ${combinedQr} suffix`);
 assert(wrappedCombined?.responseBase64 === specV2, 'Combined bind QR should parse even with scanner wrappers');
 const emptyCombined = parseBoldBindQrPayload(JSON.stringify({ t: 'boldbind', v: 2, r: specV2, d: {} }));

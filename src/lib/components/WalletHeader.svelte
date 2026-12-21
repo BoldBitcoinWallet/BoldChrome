@@ -3,7 +3,10 @@
   import bitcoin from '$lib/assets/bitcoin-logo.png';
   import { getHostQuality, subscribeMempoolHealth } from '$lib/services/mempoolHealth';
   import { normalizeMempoolApiRoot } from '$lib/services/mempoolApiBase';
+  import { mempoolClient } from '$lib/services/mempoolClient';
   import type { HeaderProviderDisplay } from '$lib/services/mempoolProvidersStore';
+  import { walletStore } from '$lib/stores/wallet';
+  import NetworkActivityBar from '$lib/components/NetworkActivityBar.svelte';
 
   export let provider: HeaderProviderDisplay;
   export let primary: string;
@@ -21,15 +24,28 @@
   let trigger: HTMLButtonElement;
   let open = false;
   let health = getHostQuality(normalizeMempoolApiRoot(primary));
+  let inflight = 0;
   $: health = getHostQuality(normalizeMempoolApiRoot(primary));
+  $: busy =
+    refreshing ||
+    inflight > 0 ||
+    $walletStore.isLoading ||
+    $walletStore.isLoadingMoreTransactions;
   $: price = rate
     ? new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }).format(
         rate,
       )
     : currency;
-  onMount(() =>
-    subscribeMempoolHealth(() => (health = getHostQuality(normalizeMempoolApiRoot(primary)))),
-  );
+  onMount(() => {
+    const stopHealth = subscribeMempoolHealth(
+      () => (health = getHostQuality(normalizeMempoolApiRoot(primary))),
+    );
+    const stopActivity = mempoolClient.subscribeActivity((count) => (inflight = count));
+    return () => {
+      stopHealth();
+      stopActivity();
+    };
+  });
 
   function close() {
     open = false;
@@ -79,10 +95,12 @@
   <button
     class="provider"
     on:click={onProviders}
-    aria-label="Network providers: {provider.label}, {health ?? 'not checked'}"
+    aria-label="Network providers: {provider.label}, {busy
+      ? 'network activity'
+      : (health ?? 'not checked')}"
     title={provider.label}
   >
-    <span class="dot {health ?? ''}"></span>
+    <span class="dot {health ?? ''}" class:busy></span>
     <span class="host">{provider.host}</span>
     {#if provider.extraCount}<span>+{provider.extraCount}</span>{/if}
   </button>
@@ -144,10 +162,12 @@
     {/if}
   </div>
   {#if network === 'testnet'}<strong>Testnet4 · Test bitcoin only</strong>{/if}
+  <NetworkActivityBar {refreshing} />
 </header>
 
 <style>
   header {
+    position: relative;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
@@ -188,6 +208,25 @@
     height: 7px;
     border-radius: 50%;
     background: var(--muted);
+  }
+  .dot.busy {
+    animation: network-activity 0.9s ease-in-out infinite;
+  }
+  @keyframes network-activity {
+    0%,
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+    50% {
+      transform: scale(1.7);
+      opacity: 0.4;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.busy {
+      animation: none;
+    }
   }
   .fine {
     background: var(--positive);
