@@ -9,11 +9,12 @@
 		"build": "vite build && node fix-build.js",
 		"build:prod": "vite build --mode production && node fix-build.js",
 		"preview": "vite preview",
-		"prepare": "svelte-kit sync || echo ''",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"prepare": "svelte-kit sync",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"verify": "node verify-setup.cjs",
-		"test": "echo 'Add test script here' && exit 0"
+		"test:panel": "tsx scripts/test-panel.ts",
+		"test": "tsx scripts/test-bind-v2.ts && tsx scripts/test-mempool-providers.ts && tsx scripts/test-send-preview.ts && tsx scripts/test-send-qr.ts && tsx scripts/test-network.ts"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "^7.0.0",
@@ -22,18 +23,24 @@
 		"@types/chrome": "^0.1.36",
 		"@types/crypto-js": "^4.2.2",
 		"@types/qrcode": "^1.5.6",
+		"playwright-core": "^1.58.2",
 		"svelte": "^5.45.6",
 		"svelte-check": "^4.3.4",
+		"tsx": "^4.23.16",
 		"typescript": "^5.9.3",
 		"vite": "^7.2.6",
 		"vite-plugin-top-level-await": "^1.6.0",
 		"vite-plugin-wasm": "^3.5.0"
 	},
 	"dependencies": {
+		"@fontsource-variable/inter": "^5.3.2",
+		"@fontsource-variable/jetbrains-mono": "^5.3.1",
+		"@ngraveio/bc-ur": "^1.1.13",
 		"@noble/hashes": "^2.0.1",
 		"@noble/secp256k1": "^3.0.0",
 		"bip32": "^5.0.0",
 		"bitcoinjs-lib": "^7.0.1",
+		"buffer": "^5.7.1",
 		"crypto-js": "^4.2.0",
 		"html5-qrcode": "^2.3.8",
 		"jsqr": "^1.4.0",
@@ -42,4 +49,3 @@
 		"sveltekit-adapter-chrome-extension": "^2.0.1"
 	}
 }
-

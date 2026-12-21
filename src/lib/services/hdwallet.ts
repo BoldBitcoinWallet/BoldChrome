@@ -237,7 +237,7 @@ function ensureEccInitialized() {
 ensureEccInitialized();
 
 // Create BIP32 factory
-const bip32 = BIP32Factory(ecc);
+export const bip32 = BIP32Factory(ecc);
 
 export interface DerivedAddress {
   address: string;
@@ -258,15 +258,56 @@ export interface HdState {
 
 export const GAP_LIMIT = 5;
 
+export type AddressType = 'legacy' | 'segwit-nested' | 'segwit-native';
+
+export type AccountXpubs = Partial<Record<AddressType, string>>;
+
 export interface HDWalletConfig {
-  publicKey: string; // Extended public key (base58)
-  chainCode: string; // Chain code in hex
+  publicKey: string; // Master compressed public key (hex) for legacy binds
+  chainCode: string; // Master chain code in hex for legacy binds
   network: 'mainnet' | 'testnet';
+  /** Account-level xpubs imported from watch-only output descriptors (Spec v2). */
+  accountXpubs?: AccountXpubs;
 }
 
 class HDWalletService {
   /**
-   * Derive addresses from master public key + chain code.
+   * True when this config can derive the requested address type.
+   */
+  canDerive(config: HDWalletConfig, addressType: AddressType): boolean {
+    if (config.accountXpubs?.[addressType]) return true;
+    return !!(config.publicKey && config.chainCode);
+  }
+
+  /**
+   * Account node for an address type.
+   * Spec v2: imported account xpub from the phone descriptor.
+   * Legacy bind: master pubKey + chainCode, then m/bip/coin/0 (non-hardened).
+   */
+  private getAccountNode(
+    config: HDWalletConfig,
+    addressType: AddressType,
+    network: bitcoin.Network
+  ): BIP32Interface {
+    const accountXpub = config.accountXpubs?.[addressType];
+    if (accountXpub) {
+      return bip32.fromBase58(accountXpub, network);
+    }
+    if (!config.publicKey || !config.chainCode) {
+      throw new Error(
+        `Missing watch-only material for ${addressType}. Scan the matching output descriptor from the Bold app.`
+      );
+    }
+    const pubKeyBuffer = hexToU8(config.publicKey);
+    const chainCodeBuffer = hexToU8(config.chainCode);
+    const root = bip32.fromPublicKey(pubKeyBuffer, chainCodeBuffer, network);
+    const coinType = config.network === 'testnet' ? 1 : 0;
+    const { bipPath } = this.getBipPathAndVersion(addressType);
+    return root.derive(bipPath).derive(coinType).derive(0);
+  }
+
+  /**
+   * Derive addresses from master public key + chain code, or from an imported account xpub.
    * Aligned with BoldWallet app (BBMTLib GetOutputDescriptor):
    * - Master (pubKey + chainCode) -> account level m/bipPath/coinType/0 (non-hardened)
    * - Then receive addresses at /0/0, /0/1, ...
@@ -282,19 +323,14 @@ class HDWalletService {
     const network = config.network === 'mainnet'
       ? bitcoin.networks.bitcoin
       : bitcoin.networks.testnet;
-    const coinType = config.network === 'testnet' ? 1 : 0;
-    const basePath = this.getBasePath(addressType);
+    const { bipPath } = this.getBipPathAndVersion(addressType);
+    const basePath = `m/${bipPath}'/${config.network === 'testnet' ? 1 : 0}'/0'`;
     const chainLabel: 'receive' | 'change' = chain === 0 ? 'receive' : 'change';
 
     const addresses: DerivedAddress[] = [];
 
     try {
-      const pubKeyBuffer = hexToU8(config.publicKey);
-      const chainCodeBuffer = hexToU8(config.chainCode);
-      const root = bip32.fromPublicKey(pubKeyBuffer, chainCodeBuffer, network);
-
-      const { bipPath } = this.getBipPathAndVersion(addressType);
-      const accountNode = root.derive(bipPath).derive(coinType).derive(0);
+      const accountNode = this.getAccountNode(config, addressType, network);
 
       for (let i = startIndex; i < startIndex + count; i++) {
         const child = accountNode.derive(chain).derive(i);
@@ -341,20 +377,6 @@ class HDWalletService {
   ): DerivedAddress {
     const addresses = this.deriveAddresses(config, addressType, 1, index);
     return addresses[0];
-  }
-
-  /**
-   * Get base derivation path for address type (BIP44/49/84)
-   */
-  private getBasePath(addressType: 'legacy' | 'segwit-nested' | 'segwit-native'): string {
-    switch (addressType) {
-      case 'legacy':
-        return "m/44'/0'/0'"; // BIP44
-      case 'segwit-nested':
-        return "m/49'/0'/0'"; // BIP49
-      case 'segwit-native':
-        return "m/84'/0'/0'"; // BIP84
-    }
   }
 
   /**
@@ -405,10 +427,14 @@ class HDWalletService {
     segwitNested: DerivedAddress[];
     segwitNative: DerivedAddress[];
   } {
+    const deriveIfPossible = (addressType: AddressType): DerivedAddress[] => {
+      if (!this.canDerive(config, addressType)) return [];
+      return this.deriveAddresses(config, addressType, countPerType);
+    };
     return {
-      legacy: this.deriveAddresses(config, 'legacy', countPerType),
-      segwitNested: this.deriveAddresses(config, 'segwit-nested', countPerType),
-      segwitNative: this.deriveAddresses(config, 'segwit-native', countPerType)
+      legacy: deriveIfPossible('legacy'),
+      segwitNested: deriveIfPossible('segwit-nested'),
+      segwitNative: deriveIfPossible('segwit-native')
     };
   }
 

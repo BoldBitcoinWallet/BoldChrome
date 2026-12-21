@@ -1,7 +1,8 @@
 <script lang="ts">
   import { psbt } from '../lib/services/psbt';
-  import { qr } from '../lib/services/qr';
+  import { qr, type SendQrHandoff } from '../lib/services/qr';
   import { walletStore } from '../lib/stores/wallet';
+  import SendHandoff from '$lib/components/SendHandoff.svelte';
 
   const psbtSession = psbt.session;
   const qrSession = qr.session;
@@ -10,6 +11,7 @@
   let amountBtc = '';
   let feeRate = 1;
   let qrCodeUrl = '';
+  let sendHandoff: SendQrHandoff | null = null;
   let lastPayload = '';
   import QRScanner from '$lib/components/QRScanner.svelte';
 
@@ -114,7 +116,8 @@
       const feeSats = Math.max(1, Math.round(feeRateUsed * estimatedVsize));
 
       const res = await qr.generateSendQR(recipientAddress, amountSats, feeSats, '');
-      qrCodeUrl = res.dataUrl;
+      sendHandoff = res;
+      qrCodeUrl = res.mode === 'static' ? res.dataUrl : 'animated';
       lastPayload = res.payload;
       qrMode = 'send';
 
@@ -157,7 +160,8 @@
       const feeSats = Math.max(1, Math.round(feeRate * estimatedVsize));
 
       const res = await qr.generateSendQR(recipientAddress, amountSats, feeSats, '');
-      qrCodeUrl = res.dataUrl;
+      sendHandoff = res;
+      qrCodeUrl = res.mode === 'static' ? res.dataUrl : 'animated';
       lastPayload = res.payload;
       qrMode = 'send';
     } catch (err) {
@@ -180,6 +184,7 @@
       recipientAddress = '';
       amountBtc = '';
       qrCodeUrl = '';
+      sendHandoff = null;
       
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -232,10 +237,16 @@
         <p class="instruction">Scan this QR with your mobile wallet to populate the send form (address, amount, fee) so you can send from your mobile device.</p>
       {/if}
 
-      <img src={qrCodeUrl} alt="QR Code" />
+      {#if qrMode === 'send' && sendHandoff}
+        <SendHandoff handoff={sendHandoff} />
+      {:else}
+        <img src={qrCodeUrl} alt="QR Code" />
+      {/if}
       <div style="display:flex;gap:8px;align-items:center;justify-content:center;margin-top:8px;">
         <button on:click={copyPayload} style="padding:8px 12px;border-radius:8px;border:none;background:var(--color-subPrimary);color:var(--color-textOnPrimary);">Copy Payload</button>
-        <button on:click={() => navigator.clipboard?.writeText(qrCodeUrl)} style="padding:8px 12px;border-radius:8px;border:1px solid var(--color-border);background:transparent;color:var(--color-text);">Copy Data URL</button>
+        {#if qrMode !== 'send' || sendHandoff?.mode === 'static'}
+          <button on:click={() => navigator.clipboard?.writeText(qrCodeUrl)} style="padding:8px 12px;border-radius:8px;border:1px solid var(--color-border);background:transparent;color:var(--color-text);">Copy Data URL</button>
+        {/if}
       </div>
       {#if copyToast}
         <div class="copy-toast">{copyToast}</div>

@@ -3,7 +3,8 @@
   import { psbt } from '$lib/services/psbt';
   import { walletStore, refreshWalletData } from '$lib/stores/wallet';
   import QRScanner from './QRScanner.svelte';
-  import { qr } from '$lib/services/qr';
+  import { qr, type SendQrHandoff } from '$lib/services/qr';
+  import SendHandoff from './SendHandoff.svelte';
 
   export let onClose: () => void;
   export let onSuccess: (txid: string) => void;
@@ -15,6 +16,7 @@
   let showPsbtQR = false;
   let showScanner = false;
   let psbtQRData = '';
+  let sendHandoff: SendQrHandoff | null = null;
   let lastPayload = '';
   let qrMode: 'psbt' | 'send' | null = null;
   let copyToast = '';
@@ -81,7 +83,8 @@
 
       // Not paired: generate a send-fill QR payload that the mobile will scan and perform the send
       const res = await qr.generateSendQR(recipientAddress, amountSats, feeSats, '');
-      psbtQRData = res.dataUrl;
+      sendHandoff = res;
+      psbtQRData = res.mode === 'static' ? res.dataUrl : 'animated';
       lastPayload = res.payload;
       qrMode = 'send';
       step = 'qr';
@@ -227,18 +230,24 @@
       {:else}
         <p class="instruction">Scan this QR code with your mobile wallet to populate the send form (address, amount, fee) and complete the send from your mobile device.</p>
       {/if}
-      <img src={psbtQRData} alt="QR Code" />
+      {#if qrMode === 'send' && sendHandoff}
+        <SendHandoff handoff={sendHandoff} />
+      {:else}
+        <img src={psbtQRData} alt="QR Code" />
+      {/if}
 
       <div style="display:flex;gap:8px;align-items:center;justify-content:center;margin-top:8px;">
         <button on:click={async () => { if (lastPayload) { await navigator.clipboard.writeText(lastPayload); copyToast = 'Payload copied'; if (toastTimer) clearTimeout(toastTimer); toastTimer = setTimeout(() => (copyToast = ''), 3000); } }} style="padding:8px 12px;border-radius:8px;border:none;background:var(--color-subPrimary);color:var(--color-textOnPrimary);">Copy Payload</button>
-        <button on:click={async () => { if (psbtQRData) { await navigator.clipboard.writeText(psbtQRData); copyToast = 'Data URL copied'; if (toastTimer) clearTimeout(toastTimer); toastTimer = setTimeout(() => (copyToast = ''), 3000); } }} style="padding:8px 12px;border-radius:8px;border:1px solid var(--color-border);background:transparent;color:var(--color-text);">Copy Data URL</button>
+        {#if qrMode !== 'send' || sendHandoff?.mode === 'static'}
+          <button on:click={async () => { if (psbtQRData) { await navigator.clipboard.writeText(psbtQRData); copyToast = 'Data URL copied'; if (toastTimer) clearTimeout(toastTimer); toastTimer = setTimeout(() => (copyToast = ''), 3000); } }} style="padding:8px 12px;border-radius:8px;border:1px solid var(--color-border);background:transparent;color:var(--color-text);">Copy Data URL</button>
+        {/if}
       </div>
 
       {#if copyToast}
         <div class="copy-toast">{copyToast}</div>
       {/if}
       
-      {#if psbtQRData}
+      {#if qrMode === 'psbt' && psbtQRData}
         <div class="qr-code">
           <img src={psbtQRData} alt="PSBT QR Code" />
         </div>

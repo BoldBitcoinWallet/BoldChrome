@@ -4,12 +4,13 @@
  */
 import { writable } from 'svelte/store';
 
-/** Font stacks – Inter + JetBrains Mono (same as BoldWallet; load via app.html) */
+/** Bundled by the root layout so wallet screens never fetch remote fonts. */
+const uiFont = "'Inter Variable', system-ui, sans-serif";
 const fontFamilies = {
-	regular: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-	medium: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-	bold: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-	monospace: "'JetBrains Mono', 'SF Mono', Monaco, 'Courier New', monospace",
+	regular: uiFont,
+	medium: uiFont,
+	bold: uiFont,
+	monospace: "'JetBrains Mono Variable', 'SF Mono', Monaco, monospace",
 };
 
 /** Font sizes (px) – match BoldWallet theme/themes.ts */

@@ -1,14 +1,22 @@
 <script lang="ts">
+	import '@fontsource-variable/inter';
+	import '@fontsource-variable/jetbrains-mono';
 	import { onMount } from 'svelte';
 	import { applyTheme, resolveThemePreference } from '$lib/styles/theme';
 	import { storage } from '$lib/services/storage';
 
 	let { children } = $props();
 
-	onMount(async () => {
-		const stored = await storage.get<'light' | 'dark'>('theme');
-		const themeName = resolveThemePreference(stored);
-		applyTheme(themeName);
+	let ready = $state(false);
+	onMount(() => {
+		applyTheme(resolveThemePreference(null));
+		if (!globalThis.chrome?.storage?.local) {
+			ready = true;
+			return;
+		}
+		void storage.get<'light' | 'dark'>('theme')
+			.then(stored => applyTheme(resolveThemePreference(stored)))
+			.finally(() => { ready = true; });
 	});
 </script>
 
@@ -19,4 +27,6 @@
 	<link rel="icon" type="image/png" sizes="48x48" href="/icons/icon48.png" />
 </svelte:head>
 
-{@render children()}
+{#if ready}
+	{@render children()}
+{/if}

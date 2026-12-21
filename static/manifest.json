@@ -7,14 +7,16 @@
   "permissions": ["storage", "tabs", "sidePanel"],
   "host_permissions": [
     "https://mempool.space/*",
+    "https://mempool.xxi.quest/*",
+    "https://mempool.ninja/*",
+    "https://mempool.emzy.de/*",
     "https://strategy.mempool.space/*",
     "https://benpool.mempool.space/*",
-    "https://mempool.emzy.de/*",
-    "https://mempool.guide/*",
     "https://metaplanet.mempool.space/*",
-    "https://mempool.orangefren.com/*",
+    "https://testnet4.xxi.quest/*",
     "https://api.coinbase.com/*"
   ],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
