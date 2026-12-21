@@ -40,6 +40,7 @@
   import ReceivePanel from '$lib/components/ReceivePanel.svelte';
   import QRScannerPopup from '$lib/components/QRScannerPopup.svelte';
   import type { SendQrHandoff } from '$lib/services/qr';
+  import { version as packageVersion } from '../../../package.json';
 
   const titles = {
     settings: 'Settings',
@@ -73,7 +74,7 @@
   let currency = 'USD';
   let prices: Record<string, number> = {};
   let devDebugEnabled = false;
-  const version = globalThis.chrome?.runtime?.getManifest?.().version ?? '1.0.6';
+  const version = globalThis.chrome?.runtime?.getManifest?.().version ?? packageVersion;
   let revision = 0;
   const currencies = {
     USD: 'US Dollar',
@@ -288,7 +289,6 @@
     />
     <WalletHome
       {address}
-      {addressType}
       {rate}
       {currency}
       {refreshing}

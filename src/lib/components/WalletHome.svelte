@@ -1,14 +1,12 @@
 <script lang="ts">
-  import { afterUpdate, onDestroy } from 'svelte';
+  import { afterUpdate } from 'svelte';
   import {
     walletStore,
     fetchMoreTransactions,
-    type AddressTypeOption,
     type Transaction,
   } from '$lib/stores/wallet';
 
   export let address: string;
-  export let addressType: AddressTypeOption;
   export let rate: number;
   export let currency: string;
   export let refreshing: boolean;
@@ -17,18 +15,10 @@
   export let onSend: () => void;
   export let onReceive: () => void;
 
-  const formats = {
-    'segwit-native': 'Native SegWit',
-    'segwit-nested': 'Compatible SegWit',
-    legacy: 'Legacy',
-  };
   let hidden = false;
-  let feedback = '';
-  let timer: ReturnType<typeof setTimeout>;
   let scroller: HTMLDivElement;
   let overflows = false;
   let seenCount = 0;
-  onDestroy(() => clearTimeout(timer));
 
   afterUpdate(() => {
     overflows = !!scroller && scroller.scrollHeight > scroller.clientHeight + 8;
@@ -56,16 +46,6 @@
   $: explorer =
     $walletStore.network === 'testnet' ? 'https://mempool.space/testnet4' : 'https://mempool.space';
 
-  async function copyAddress() {
-    try {
-      await navigator.clipboard.writeText(address);
-      feedback = 'Copied';
-    } catch {
-      feedback = 'Copy failed';
-    }
-    clearTimeout(timer);
-    timer = setTimeout(() => (feedback = ''), 2000);
-  }
   function label(tx: Transaction) {
     if (tx.type === 'consolidation') return 'Consolidation';
     if (tx.status === 'pending') return tx.type === 'receive' ? 'Receiving' : 'Sending';
@@ -118,22 +98,6 @@
       </button>
     </div>
   </section>
-  {#if address}
-    <button
-      class="address"
-      on:click={copyAddress}
-      title={address}
-      aria-label="Copy receive address {address}"
-    >
-      <span>{formats[addressType]}<code>{address.slice(0, 8)}…{address.slice(-7)}</code></span>
-      <span class="copy" aria-live="polite">
-        {#if !feedback}<svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="8" y="8" width="12" height="13" rx="2" /><path d="M5 16H3V3h12v2" />
-          </svg>{/if}
-        {feedback || 'Copy'}
-      </span>
-    </button>
-  {/if}
   {#if error}
     <div role="alert" class="field-error">
       {error}
@@ -220,8 +184,6 @@
     container-type: inline-size;
   }
   .heading,
-  .address,
-  .copy,
   a {
     display: flex;
     align-items: center;
@@ -265,31 +227,6 @@
   .btn-secondary {
     background: var(--color-background);
   }
-  .address {
-    text-align: left;
-    width: 100%;
-    padding: 12px 16px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    margin-top: 12px;
-    color: var(--muted);
-    font-size: 12px;
-    gap: 6px;
-  }
-  code {
-    display: block;
-    margin-top: 3px;
-    font: 550 13px var(--font-mono);
-    color: var(--color-text);
-  }
-  .copy {
-    color: var(--accent);
-    gap: 5px;
-    font-weight: 600;
-  }
-  .copy svg {
-    width: 15px;
-  }
   h2 {
     margin: 24px 0 12px;
   }
@@ -308,8 +245,7 @@
     font-weight: 600;
     padding: 14px 0;
   }
-  a:hover,
-  .address:hover {
+  a:hover {
     background: var(--color-cardBackground);
   }
   small {

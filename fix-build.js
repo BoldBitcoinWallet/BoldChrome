@@ -12,7 +12,10 @@ function asset(name) {
   return file;
 }
 const manifest = JSON.parse(readFileSync(asset('manifest.json'), 'utf8'));
+const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 assert.equal(manifest.manifest_version, 3);
+assert.equal(manifest.version, packageVersion, 'Bump static/manifest.json with package.json for a release');
+assert.equal(manifest.version_name, `v${packageVersion}`, 'version_name must match the release');
 assert.equal(manifest.side_panel.default_path, 'popup.html');
 asset(manifest.background.service_worker);
 for (const icon of Object.values(manifest.icons)) asset(icon);
