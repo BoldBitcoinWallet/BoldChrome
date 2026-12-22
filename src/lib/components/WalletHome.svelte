@@ -54,7 +54,7 @@
 </script>
 
 <div class="wallet" bind:this={scroller} on:scroll={onActivityScroll}>
-  <section class="balance-card" aria-label="Wallet balance">
+  <section class="balance-card" aria-label="Wallet balance" aria-busy={syncing}>
     <div class="heading">
       <h1 class="eyebrow">Bitcoin balance</h1>
       <button
@@ -68,7 +68,7 @@
         </svg>
       </button>
     </div>
-    <div class="amount">
+    <div class="amount" class:breathing={syncing && !hidden}>
       {hidden
         ? '••••••'
         : firstLoad || (error && !$walletStore.lastBalanceUpdate)
@@ -76,7 +76,7 @@
           : balance.toFixed(8)}
       <span>BTC</span>
     </div>
-    <div class="fiat">
+    <div class="fiat" class:breathing={syncing && !hidden}>
       {hidden
         ? '••••'
         : firstLoad
@@ -174,6 +174,8 @@
   .wallet {
     overflow: auto;
     padding: clamp(14px, 4.5vw, 24px);
+    /* Reserve room for the lock FAB so it never covers activity. */
+    padding-bottom: calc(clamp(14px, 4.5vw, 24px) + 64px);
     flex: 1;
   }
   .balance-card {

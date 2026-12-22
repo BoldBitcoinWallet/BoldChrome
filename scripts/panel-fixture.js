@@ -21,6 +21,8 @@
       create: ({ url }) => {
         data.openedTab = url;
       },
+      // Side-panel fixture: no current tab. Tests may set fixture.currentTab.
+      getCurrent: (cb) => cb(data.currentTab),
     },
     permissions: {
       contains(_options, done) {

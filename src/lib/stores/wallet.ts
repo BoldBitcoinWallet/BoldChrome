@@ -16,6 +16,11 @@ import {
   TX_HISTORY_CAP,
   type TxCursorMap,
 } from '../services/txHistory';
+import {
+  clearBalanceCache,
+  loadBalanceCache,
+  saveBalanceCache,
+} from '../services/balanceCache';
 
 const HD_DISCOVERY_STALE_MS = 2 * 60 * 60 * 1000; // 2 hours
 
@@ -151,6 +156,7 @@ export async function resetWallet() {
     'boldBindPairingCode',
   ]);
   await clearTxHistory();
+  await clearBalanceCache();
   walletStore.set({
     ...initialState,
     address: '',
@@ -208,6 +214,7 @@ export async function initializeWalletStore() {
     hdState,
     network
   }));
+  await hydrateBalanceCache();
   await hydrateTxHistory();
 }
 
@@ -938,6 +945,35 @@ function activeAddressType(state: WalletState): string | undefined {
   return state.hdState?.addressType ?? state.addresses[0]?.type;
 }
 
+/** Paint the last complete balance until a fresh snapshot lands. */
+async function hydrateBalanceCache(): Promise<void> {
+  const state = getStoreValue();
+  if (state.lastBalanceUpdate) return;
+  const addressType = activeAddressType(state);
+  if (!addressType || !state.addresses.length) return;
+  const saved = await loadBalanceCache(
+    state.network,
+    addressType,
+    state.addresses.map((a) => a.address),
+  );
+  if (!saved) return;
+  walletStore.update((current) => {
+    if (
+      current.lastBalanceUpdate ||
+      current.network !== state.network ||
+      activeAddressType(current) !== addressType
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      btc: saved.btc,
+      usd: saved.usd,
+      lastBalanceUpdate: saved.savedAt,
+    };
+  });
+}
+
 async function hydrateTxHistory(): Promise<void> {
   const state = getStoreValue();
   if (state.transactions.length) return;
@@ -1067,6 +1103,7 @@ export async function refreshWalletData() {
   walletStore.update(state => ({
     ...state, isLoading: true, error: undefined
   }));
+  await hydrateBalanceCache();
   await hydrateTxHistory();
   const allAddressStrings = new Set(addresses.map(a => a.address));
 
@@ -1156,7 +1193,20 @@ export async function refreshWalletData() {
       saved = next;
       return next;
     });
-    if (saved && !stale()) await persistTxHistory(saved);
+    const snapshot = saved as WalletState | null;
+    if (snapshot && !stale()) {
+      await persistTxHistory(snapshot);
+      const type = activeAddressType(snapshot);
+      if (type) {
+        await saveBalanceCache(snapshot.network, {
+          addressType: type,
+          addresses: snapshot.addresses.map((a) => a.address),
+          btc: snapshot.btc,
+          usd: snapshot.usd,
+          savedAt: snapshot.lastBalanceUpdate,
+        });
+      }
+    }
   } catch {
     if (generation !== refreshGeneration) return;
     walletStore.update(state => ({

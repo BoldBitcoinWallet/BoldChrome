@@ -48,6 +48,11 @@ export interface StorageData {
   /** Capped activity list plus per-address cursors, keyed by address type. */
   txHistoryMainnet?: string;
   txHistoryTestnet?: string;
+  /** Last complete balance snapshot (JSON SavedBalance), per network. */
+  balanceCacheMainnet?: string;
+  balanceCacheTestnet?: string;
+  /** Last fiat quotes (JSON {rates, savedAt}) so prices paint before sync. */
+  fiatPrices?: string;
 
   // PIN lock (extension)
   pinHash?: string; // SHA-256 hash of PIN, never store raw PIN

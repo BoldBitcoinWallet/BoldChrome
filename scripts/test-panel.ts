@@ -159,8 +159,6 @@ try {
   assert.deepEqual(fields.slice(4, 7), ['segwit-native', funded.path, 'mainnet']);
   assert.equal(JSON.parse(fields[7])[0].address, funded.address);
   await escape();
-  await button(`Copy receive address ${receive.address}`).click();
-  assert.equal(await read('copied'), receive.address);
   await button('Receive').click();
   await page.getByText(receive.address, { exact: true }).waitFor();
   assert.equal(await decodeQr('QR code for the receive address below'), receive.address);
@@ -170,6 +168,21 @@ try {
   assert(await button('Receive').evaluate((el) => document.activeElement === el));
   await button('Settings').click();
   await page.getByRole('switch', { name: 'Dark theme' }).click();
+  assert.equal(await page.getByRole('radio', { name: /Native SegWit/ }).count(), 0);
+  await page.getByRole('tab', { name: 'Wallet' }).click();
+  assert.equal(
+    await page
+      .getByRole('radio', { name: /Native SegWit/ })
+      .getAttribute('aria-checked'),
+    'true',
+  );
+  assert(!(await button('Unpair wallet').isVisible()));
+  await page.getByRole('tab', { name: 'Advanced' }).click();
+  assert(await button('Unpair wallet').isVisible());
+  assert.equal(
+    await page.getByRole('tab', { name: 'Advanced' }).getAttribute('aria-selected'),
+    'true',
+  );
   await escape();
   const providers = page.getByRole('button', { name: /^Network providers:/ });
   await providers.click();
@@ -192,11 +205,23 @@ try {
       ),
     );
   }
+  let delayedRefresh = false;
+  await page.route(`https://${privateHost}/**`, async (route) => {
+    if (!delayedRefresh) {
+      delayedRefresh = true;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    await route.fallback();
+  });
+  await button('Refresh wallet').click();
+  assert.equal(await button('Refresh wallet').count(), 0);
+  await button('Refresh wallet').waitFor({ state: 'visible' });
   await button('More wallet actions').click();
+  assert(await page.getByRole('menuitem', { name: 'Open in full tab' }).isVisible());
+  assert.equal(await page.getByRole('menuitem', { name: 'Lock wallet' }).count(), 0);
   await page.keyboard.press('ArrowDown');
   await escape();
-  await button('More wallet actions').click();
-  await page.getByRole('menuitem', { name: 'Lock wallet' }).click();
+  await button('Lock wallet').click();
   await page.getByPlaceholder('PIN', { exact: true }).waitFor();
   assert(
     await page.getByPlaceholder('PIN', { exact: true }).evaluate((el) => document.activeElement === el),

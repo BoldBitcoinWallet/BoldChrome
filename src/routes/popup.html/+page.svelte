@@ -113,6 +113,11 @@
     panel = null;
   }
 
+  function lockWallet() {
+    closePanel();
+    screen = 'unlock';
+  }
+
   async function start() {
     screen = 'loading';
     if (!globalThis.chrome?.storage?.local) {
@@ -123,6 +128,21 @@
       await initializeWalletStore();
       const stored = await storage.get<string>('currency');
       if (stored && Object.hasOwn(currencies, stored)) currency = stored;
+      const cachedPrices = await storage.get<string>('fiatPrices');
+      if (cachedPrices) {
+        try {
+          const parsed = JSON.parse(cachedPrices) as { rates?: Record<string, number> };
+          if (parsed.rates && typeof parsed.rates === 'object') {
+            prices = Object.fromEntries(
+              Object.entries(parsed.rates).filter(
+                ([, value]) => typeof value === 'number' && value > 0,
+              ),
+            );
+          }
+        } catch {
+          prices = {};
+        }
+      }
       pinHash = await storage.get<string>('pinHash');
       devDebugEnabled = await isDevDebugEnabled();
       if (!devDebugEnabled && $walletStore.network === 'testnet' && $walletStore.publicKey) {
@@ -186,7 +206,13 @@
       const ran = await runHdDiscovery();
       if (!ran && run === revision) await refreshWalletData();
       const latest = await blockchain.getBitcoinPrices();
-      if (run === revision) prices = latest;
+      if (run === revision && Object.keys(latest).length) {
+        prices = latest;
+        await storage.set(
+          'fiatPrices',
+          JSON.stringify({ rates: latest, savedAt: Date.now() }),
+        );
+      }
     } catch {
       if (run === revision) syncError = 'Could not update the wallet. Check your network providers.';
     } finally {
@@ -226,7 +252,6 @@
     refreshing = true;
     try {
       if (type !== addressType) await switchAddressType(type);
-      if (panel === 'settings') closePanel();
     } finally {
       refreshing = false;
     }
@@ -282,10 +307,6 @@
       onProviders={() => (panel = 'providers')}
       onSettings={() => (panel = 'settings')}
       onRefresh={sync}
-      onLock={() => {
-        closePanel();
-        screen = 'unlock';
-      }}
     />
     <WalletHome
       {address}
@@ -297,6 +318,24 @@
       onSend={() => (panel = 'send')}
       onReceive={() => (panel = 'receive')}
     />
+    {#if !panel}
+      <button class="lock-fab" aria-label="Lock wallet" title="Lock wallet" on:click={lockWallet}>
+        <svg
+          viewBox="0 0 24 24"
+          width="22"
+          height="22"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+      </button>
+    {/if}
   {:else}
     <div class="setup">
       <div class="setup-body">
@@ -361,7 +400,6 @@
           onToggleTheme={toggleTheme}
           onProviders={() => (panel = 'providers')}
           onSelectAddressType={changeType}
-          onImportDescriptor={() => (panel = 'descriptor')}
           onUnpair={() => (panel = 'unpair')}
           onSwitchNetwork={changeNetwork}
           onDevDebugChange={changeDevDebug}
@@ -426,11 +464,31 @@
 
 <style>
   .popup-root {
+    position: relative;
     width: min(100%, 680px);
     margin: auto;
     height: 100dvh;
     display: flex;
     flex-direction: column;
+  }
+  .lock-fab {
+    position: absolute;
+    right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    color: var(--action-ink);
+    background: var(--action);
+    box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+  }
+  .lock-fab:hover {
+    box-shadow:
+      inset 0 0 0 100px rgb(128 128 128 / 15%),
+      0 6px 20px rgb(0 0 0 / 28%);
   }
   .setup {
     overflow: auto;

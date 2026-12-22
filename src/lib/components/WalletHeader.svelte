@@ -18,11 +18,12 @@
   export let onRefresh: () => void;
   export let onCurrency: () => void;
   export let onSettings: () => void;
-  export let onLock: () => void;
 
   let menu: HTMLDivElement;
   let trigger: HTMLButtonElement;
   let open = false;
+  // Side panel pages have no current tab; a full-tab page does.
+  let inFullTab = false;
   let health = getHostQuality(normalizeMempoolApiRoot(primary));
   let inflight = 0;
   $: health = getHostQuality(normalizeMempoolApiRoot(primary));
@@ -37,6 +38,13 @@
       )
     : currency;
   onMount(() => {
+    try {
+      globalThis.chrome?.tabs?.getCurrent?.((tab) => {
+        inFullTab = !!tab?.id;
+      });
+    } catch {
+      inFullTab = false;
+    }
     const stopHealth = subscribeMempoolHealth(
       () => (health = getHostQuality(normalizeMempoolApiRoot(primary))),
     );
@@ -49,10 +57,10 @@
 
   function close() {
     open = false;
-    trigger.focus();
+    trigger?.focus();
   }
   function focusItem(delta: number) {
-    const items = [...menu.querySelectorAll<HTMLButtonElement>('button:enabled')];
+    const items = [...(menu?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? [])];
     const index = items.findIndex((item) => item === document.activeElement);
     items[(index + delta + items.length) % items.length]?.focus();
   }
@@ -89,8 +97,25 @@
 
 <svelte:window on:pointerdown={outside} on:focusin={outside} on:keydown={navigate} />
 <header>
-  <button class="price" on:click={onCurrency} aria-label="Bitcoin price {price}, change currency">
+  <button
+    class="price"
+    class:breathing={busy}
+    aria-busy={busy}
+    on:click={onCurrency}
+    aria-label="Bitcoin price {price}, change currency"
+  >
     <img src={bitcoin} width="18" height="18" alt="Bitcoin" />{price}
+    <svg
+      class="chevron"
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg
+    >
   </button>
   <button
     class="provider"
@@ -104,7 +129,31 @@
     <span class="host">{provider.host}</span>
     {#if provider.extraCount}<span>+{provider.extraCount}</span>{/if}
   </button>
-  <button class="icon-btn" aria-label="Settings" title="Settings" on:click={onSettings}>
+  <div class="refresh-slot">
+    {#if !refreshing}
+      <button
+        class="icon-btn header-btn"
+        aria-label="Refresh wallet"
+        title="Refresh"
+        on:click={onRefresh}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+        </svg>
+      </button>
+    {/if}
+  </div>
+  <button class="icon-btn header-btn" aria-label="Settings" title="Settings" on:click={onSettings}>
     <svg
       viewBox="0 0 24 24"
       width="21"
@@ -113,15 +162,19 @@
       stroke="currentColor"
       stroke-width="1.8"
       stroke-linecap="round"
+      stroke-linejoin="round"
       aria-hidden="true"
     >
-      <path d="M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11" />
-      <circle cx="10" cy="6" r="2" /><circle cx="15" cy="12" r="2" /><circle cx="8" cy="18" r="2" />
+      <circle cx="12" cy="12" r="3" />
+      <path
+        d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+      />
     </svg>
   </button>
+  {#if !inFullTab}
   <div class="more" bind:this={menu}>
     <button
-      class="icon-btn"
+      class="icon-btn header-btn"
       bind:this={trigger}
       aria-label="More wallet actions"
       aria-haspopup="menu"
@@ -138,29 +191,26 @@
     </button>
     {#if open}
       <div role="menu" aria-label="Wallet actions">
-        <button
-          role="menuitem"
-          disabled={refreshing}
-          on:click={() => {
-            close();
-            onRefresh();
-          }}
-        >
-          {refreshing ? 'Refreshing…' : 'Refresh'}
-        </button>
-        <button role="menuitem" on:click={expand}>Open in full tab</button>
-        <button
-          role="menuitem"
-          on:click={() => {
-            close();
-            onLock();
-          }}
-        >
-          Lock wallet
+        <button role="menuitem" on:click={expand}>
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.9"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M15 3h6v6M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
+          </svg>
+          Open in full tab
         </button>
       </div>
     {/if}
   </div>
+  {/if}
   {#if network === 'testnet'}<strong>Testnet4 · Test bitcoin only</strong>{/if}
   <NetworkActivityBar {refreshing} />
 </header>
@@ -169,11 +219,29 @@
   header {
     position: relative;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
     align-items: center;
     gap: 4px;
     padding: 12px 10px 12px 16px;
     border-bottom: 1px solid var(--line);
+  }
+  .header-btn {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+  .refresh-slot {
+    width: 40px;
+    height: 40px;
+  }
+  .chevron {
+    color: var(--muted);
+    margin-left: -2px;
+  }
+  @media (max-width: 340px) {
+    .host {
+      display: none;
+    }
   }
   .price,
   .provider {
@@ -253,6 +321,9 @@
     box-shadow: 0 8px 28px #0002;
   }
   [role='menuitem'] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 10px;
     text-align: left;
     width: 100%;
