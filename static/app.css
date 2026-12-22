@@ -8,6 +8,7 @@
   --accent: #006b60;
   --muted: #586778;
   --positive: #067455;
+  --sent: #b45309;
   --negative: #b43237;
   --caution: #965400;
   --line: #dce3ea;
@@ -18,6 +19,7 @@
     color-scheme: dark;
     --color-background: #121212;
     --color-text: white;
+    --sent: #f7931a;
   }
 }
 :root[data-theme='darkPolished'] {
@@ -29,6 +31,7 @@
   --accent: #51e2cb;
   --muted: #b0b6bc;
   --positive: #58dfb7;
+  --sent: #f7931a;
   --negative: #ff8589;
   --caution: #ffbd6b;
   --line: #343638;

@@ -88,11 +88,11 @@
               : 'Price unavailable'}
     </div>
     <div class="actions">
-      <button class="btn-secondary" on:click={onSend} disabled={syncing || !!error}>
+      <button class="btn-primary btn-send" on:click={onSend} disabled={syncing || !!error}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13" /></svg>
         Send
       </button>
-      <button class="btn-primary" on:click={onReceive} disabled={!address}>
+      <button class="btn-primary btn-receive" on:click={onReceive} disabled={!address}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5 5 19M5 6v13h13" /></svg>
         Receive
       </button>
@@ -121,6 +121,7 @@
               rel="noopener noreferrer"
               title="View {tx.txid} on mempool.space"
               class:incoming
+              class:outgoing={tx.type === 'send'}
               class:pending
             >
               <span class="direction">
@@ -226,8 +227,14 @@
     gap: 10px;
     margin-top: 22px;
   }
-  .btn-secondary {
-    background: var(--color-background);
+  /* Deepened Bitcoin orange / deep teal so light labels stay AA in both themes. */
+  .actions .btn-send {
+    background: #bc5100;
+    color: #fff;
+  }
+  .actions .btn-receive {
+    background: #006b60;
+    color: #fff;
   }
   h2 {
     margin: 24px 0 12px;
@@ -274,6 +281,10 @@
   .incoming .direction,
   .incoming .value {
     color: var(--positive);
+  }
+  .outgoing .direction,
+  .outgoing .value {
+    color: var(--sent);
   }
   .pending .direction {
     color: var(--caution);
