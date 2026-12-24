@@ -1,15 +1,23 @@
 /**
  * Blockchain Service
- * Fetches Bitcoin blockchain data via Esplora-compatible API (default mempool.space).
+ * Fetches Bitcoin blockchain data via explicitly configured Esplora providers.
  * HTTP layer: mempoolClient (cache, dedup, optional failover).
  */
 
 import { mempoolClient } from './mempoolClient';
-import { normalizeMempoolApiRoot } from './mempoolApiBase';
+import { fiatRatesFromPrices, mainnetPricesUrl } from './mempoolApiBase';
+import { MAINNET_APIS } from '../constants/mempoolPublicHosts';
 import {
-  DEFAULT_MAINNET_MEMPOOL_API_BASE,
-  MAINNET_PUBLIC_MEMPOOL_MIRROR_ROOTS,
-} from '../constants/mempoolPublicHosts';
+  activeProviderUrls,
+  headerProviderDisplayFromEntries,
+  loadMempoolProviderEntries,
+  normalizeProviderEntries,
+  primaryProviderUrl,
+  providerNetworkKey,
+  type HeaderProviderDisplay,
+  type MempoolProviderEntry,
+  type ProviderNetwork,
+} from './mempoolProvidersStore';
 
 export interface UTXO {
   txid: string;
@@ -89,8 +97,6 @@ export interface RecommendedFees {
   minimumFee?: number;
 }
 
-const DEFAULT_MAINNET_API = DEFAULT_MAINNET_MEMPOOL_API_BASE;
-const DEFAULT_TESTNET_API = 'https://mempool.space/testnet/api';
 const FETCH_TIMEOUT_MS = 5000;
 
 /** Minimum pause between uncached Esplora address calls (stats / utxo / txs). */
@@ -113,38 +119,26 @@ function userFacingHttpError(status: number, apiKind: string): string {
   return `Explorer API (${apiKind}) failed (HTTP ${status}).`;
 }
 
+type Network = ProviderNetwork | 'testnet';
+
 class BlockchainService {
-  private baseUrl: string = DEFAULT_MAINNET_API;
-  private testnetUrl = DEFAULT_TESTNET_API;
-  private network: 'mainnet' | 'testnet' = 'mainnet';
+  private network: ProviderNetwork = 'mainnet';
+  private entries: Record<ProviderNetwork, MempoolProviderEntry[]> = {
+    mainnet: [],
+    testnet4: [],
+  };
 
   private exploraConcurrencyChain: Promise<void> = Promise.resolve();
   private exploraLastRequestDoneAt = 0;
 
-  constructor() {
-    this.syncPublicHostsFromBaseUrl();
-  }
-
-  /** Default mainnet pool: BoldWallet mirror list enables MempoolClient failover. Custom host stays single-origin (privacy). */
-  private syncPublicHostsFromBaseUrl(): void {
-    if (this.network === 'testnet') {
-      mempoolClient.setPublicBases([]);
-      return;
+  /** Enabled URLs only. Disabled hosts never enter the failover pool. */
+  private syncPublicHostsFromEntries(): void {
+    const previous = mempoolClient.getEnabledHosts();
+    mempoolClient.setPublicBases(activeProviderUrls(this.entries[this.network]));
+    const current = mempoolClient.getEnabledHosts();
+    if (previous.length !== current.length || previous.some((host, i) => host !== current[i])) {
+      this.clearCache();
     }
-
-    const userRoot = normalizeMempoolApiRoot(this.baseUrl);
-    const defaultRoot = normalizeMempoolApiRoot(DEFAULT_MAINNET_API);
-
-    if (
-      userRoot &&
-      defaultRoot &&
-      userRoot.toLowerCase() === defaultRoot.toLowerCase()
-    ) {
-      mempoolClient.setPublicBases([...MAINNET_PUBLIC_MEMPOOL_MIRROR_ROOTS]);
-      return;
-    }
-
-    mempoolClient.setPublicBases(userRoot ? [userRoot] : []);
   }
 
   private async withExploraAddressSerialized<T>(
@@ -185,9 +179,13 @@ class BlockchainService {
   ): Promise<T> {
     let lastStatus = 0;
     for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
-      const res = await this.withExploraAddressSerialized(() =>
-        mempoolClient.get<T>(url, { timeoutMs: FETCH_TIMEOUT_MS }),
-      );
+      const res = await this.withExploraAddressSerialized(() => {
+        // Queued requests and 429 retries may outlive a provider/network change.
+        if (!url.startsWith(`${this.getBaseUrl()}/`)) {
+          throw new Error('Lookup servers changed during request.');
+        }
+        return mempoolClient.get<T>(url, { timeoutMs: FETCH_TIMEOUT_MS });
+      });
 
       if (res.ok) {
         return res.data;
@@ -212,35 +210,51 @@ class BlockchainService {
     throw new Error(userFacingHttpError(lastStatus, apiKind));
   }
 
-  setNetwork(network: 'mainnet' | 'testnet') {
-    this.network = network;
-    this.syncPublicHostsFromBaseUrl();
-    console.log(`[Blockchain] Network set to ${network}`);
+  setNetwork(network: Network) {
+    this.network = providerNetworkKey(network);
+    this.syncPublicHostsFromEntries();
   }
 
+  /** Apply a saved provider list for the given network. */
+  setProviderEntries(
+    entries: MempoolProviderEntry[],
+    network: Network = this.network,
+  ): void {
+    const net = providerNetworkKey(network);
+    this.entries[net] = normalizeProviderEntries(entries, net);
+    if (net === this.network) this.syncPublicHostsFromEntries();
+  }
+
+  async loadAndApplyProviders(
+    network: Network = this.network,
+  ): Promise<MempoolProviderEntry[]> {
+    const entries = await loadMempoolProviderEntries(network);
+    this.setProviderEntries(entries, network);
+    return entries;
+  }
+
+  /** @deprecated Prefer setProviderEntries. Kept for any leftover single-URL callers. */
   setMempoolMainnet(url: string | null | undefined): void {
-    if (url && url.trim() !== '') {
-      this.baseUrl = url.trim().replace(/\/+$/, '').replace(/\/api\/?$/i, '') + '/api';
-    } else {
-      this.baseUrl = DEFAULT_MAINNET_API;
-    }
-    this.clearCache();
-    this.syncPublicHostsFromBaseUrl();
-    console.log('[Blockchain] Mainnet API set to', this.baseUrl);
+    this.setProviderEntries(url ? [{ url, enabled: true }] : [], 'mainnet');
   }
 
   getMempoolDisplayName(): string {
-    try {
-      const u = this.network === 'testnet' ? this.testnetUrl : this.baseUrl;
-      const url = new URL(u.replace(/\/api\/?$/, ''));
-      return url.hostname || 'mempool.space';
-    } catch {
-      return 'mempool.space';
-    }
+    return this.getHeaderProviderDisplay().label;
+  }
+
+  getHeaderProviderDisplay(): HeaderProviderDisplay {
+    return headerProviderDisplayFromEntries(this.entries[this.network], '');
+  }
+
+  hasProvidersFor(network: Network): boolean {
+    return providerNetworkKey(network) === this.network &&
+      !!primaryProviderUrl(this.entries[this.network]);
   }
 
   private getBaseUrl(): string {
-    return this.network === 'testnet' ? this.testnetUrl : this.baseUrl;
+    const base = primaryProviderUrl(this.entries[this.network]);
+    if (!base) throw new Error(`Choose lookup servers for ${this.network} first.`);
+    return base;
   }
 
   async getAddressStats(address: string): Promise<AddressStats> {
@@ -342,21 +356,12 @@ class BlockchainService {
   }
 
   async getFeeEstimates(): Promise<RecommendedFees> {
-    console.log('[Blockchain] Fetching fee estimates');
     const url = `${this.getBaseUrl()}/v1/fees/recommended`;
-    try {
-      const res = await mempoolClient.get<RecommendedFees>(url, {
-        timeoutMs: FETCH_TIMEOUT_MS,
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      console.log('[Blockchain] Fee estimates:', res.data);
-      return res.data;
-    } catch (error) {
-      console.error('[Blockchain] Error fetching fee estimates:', error);
-      throw error;
-    }
+    // Review and confirmation must not read the same cached 30-second quote.
+    mempoolClient.invalidate(url);
+    const res = await mempoolClient.get<RecommendedFees>(url, {timeoutMs: FETCH_TIMEOUT_MS});
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.data;
   }
 
   async broadcastTransaction(txHex: string): Promise<string> {
@@ -403,38 +408,29 @@ class BlockchainService {
   }
 
   async getBitcoinPrices(): Promise<Record<string, number>> {
-    const url = `${this.getBaseUrl()}/v1/prices`;
-    try {
-      const res = await mempoolClient.get<Record<string, unknown>>(url, {
-        timeoutMs: FETCH_TIMEOUT_MS,
-      });
-      if (res.ok) {
-        const rates: Record<string, number> = {};
-        for (const [k, v] of Object.entries(res.data)) {
-          if (k !== 'time' && typeof v === 'number') rates[k] = v;
-        }
-        if (Object.keys(rates).length) {
-          return rates;
-        }
+    // Testnet4 `/v1/prices` returns USD: -1. Match the phone: quotes always
+    // come from mainnet, using the public mainnet defaults while on testnet.
+    const urls =
+      this.network === 'testnet4'
+        ? MAINNET_APIS.map(mainnetPricesUrl)
+        : [`${this.getBaseUrl()}/v1/prices`];
+
+    for (const url of urls) {
+      try {
+        const res = await mempoolClient.get<Record<string, unknown>>(url, {
+          timeoutMs: FETCH_TIMEOUT_MS,
+        });
+        if (!res.ok) continue;
+        const rates = fiatRatesFromPrices(res.data);
+        if (Object.keys(rates).length) return rates;
+        mempoolClient.invalidate(url);
+      } catch (error) {
+        console.error('[Blockchain] Error fetching Bitcoin prices:', error);
       }
-    } catch (error) {
-      console.error('[Blockchain] Error fetching Bitcoin prices:', error);
     }
 
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      const fallback = await fetch(
-        'https://api.coinbase.com/v2/prices/BTC-USD/spot',
-        { signal: controller.signal },
-      );
-      clearTimeout(timeoutId);
-      const fallbackData = await fallback.json();
-      const usd = parseFloat(fallbackData?.data?.amount ?? 0);
-      return usd ? { USD: usd } : {};
-    } catch {
-      return {};
-    }
+    // A private provider may omit prices. Do not contact an unselected public API.
+    return {};
   }
 
   clearCache() {

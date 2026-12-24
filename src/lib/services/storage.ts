@@ -16,20 +16,43 @@ export interface StorageData {
   network: 'mainnet' | 'testnet';
   publicKey?: string;
   chainCode?: string;
+  /** JSON stringified Partial<Record<addressType, account xpub>> from output descriptors */
+  accountXpubs?: string;
+  /** Per-chain Spec v2 account xpubs so Mainnet/Testnet4 can be switched. */
+  accountXpubsMainnet?: string;
+  accountXpubsTestnet?: string;
+  /** True when Settings Developer Mode is unlocked (7 taps on the version). */
+  devDebugEnabled?: boolean;
 
   // Session
   sessionToken?: string;
   pairedAt?: string;
   pairedDevices?: string; // JSON stringified
+  /** Last extension bind code. Cleared on unpair. */
+  boldBindPairingCode?: string;
 
   // Settings
   currency: string; // e.g. 'USD', 'EUR', 'GBP'
   theme: 'light' | 'dark';
-  /** Mempool API: undefined = not chosen (show preference after pairing), '' = default mempool.space, else custom mainnet URL */
+  /** Legacy single URL: undefined = not chosen, '' = default, else custom mainnet URL */
   mempoolMainnetUrl?: string | null;
+  /** JSON MempoolProviderEntry[] for mainnet */
+  mempoolProvidersMainnet?: string;
+  /** JSON MempoolProviderEntry[] for testnet4 */
+  mempoolProvidersTestnet?: string;
+  /** True after the user saved or migrated a provider list */
+  mempoolProvidersChosen?: boolean;
 
   // HD wallet state (gap-limit discovery results)
   hdState?: string; // JSON stringified HdState
+  /** Capped activity list plus per-address cursors, keyed by address type. */
+  txHistoryMainnet?: string;
+  txHistoryTestnet?: string;
+  /** Last complete balance snapshot (JSON SavedBalance), per network. */
+  balanceCacheMainnet?: string;
+  balanceCacheTestnet?: string;
+  /** Last fiat quotes (JSON {rates, savedAt}) so prices paint before sync. */
+  fiatPrices?: string;
 
   // PIN lock (extension)
   pinHash?: string; // SHA-256 hash of PIN, never store raw PIN

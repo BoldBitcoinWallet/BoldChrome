@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { walletStore, initializeWalletStore, refreshWalletData, updateWalletFromPairing } from '$lib/stores/wallet';
+  import { walletStore, initializeWalletStore, refreshWalletData, updateWalletFromPairing, hasWatchOnlyHdMaterial } from '$lib/stores/wallet';
   import QRScanner from '$lib/components/QRScanner.svelte';
   import SendTransaction from '$lib/components/SendTransaction.svelte';
   import { qr } from '$lib/services/qr';
@@ -15,6 +15,7 @@
 
   // Reactive: Check if wallet is paired based on store
   $: isPaired = !!$walletStore.publicKey && $walletStore.publicKey.trim() !== '';
+  $: needsDescriptor = isPaired && !hasWatchOnlyHdMaterial($walletStore);
 
   $: keyshareFingerprintDisplay = computeKeyshareFingerprint($walletStore.publicKey);
 
@@ -89,10 +90,16 @@
         await initializeWalletStore();
         isPaired = $walletStore.publicKey !== undefined && $walletStore.publicKey !== '';
         
-        if (isPaired) {
+        if (isPaired && !hasWatchOnlyHdMaterial($walletStore)) {
+          pairingStatus = 'Bind incomplete. Scan the response QR from a current Bold app.';
+        } else if (isPaired) {
           pairingStatus = 'Paired successfully!';
           await refreshWalletData();
         }
+      } else if (result.type === 'output_descriptor') {
+        await initializeWalletStore();
+        pairingStatus = 'Watch-only descriptor imported';
+        await refreshWalletData();
       } else if (result.type === 'bitcoin_address') {
         // Bitcoin address scanned - could be for sending
         pairingStatus = `Address scanned: ${result.data.address.substring(0, 20)}...`;
@@ -154,10 +161,18 @@
     <p class="subtitle">Watch-Only Chrome Extension</p>
   </header>
 
-  {#if !isPaired}
+  {#if !isPaired || needsDescriptor}
     <!-- Unpaired State: Show logo -->
     <div class="pairing-section">
-      {#if !showPairingQR}
+      {#if needsDescriptor && !showPairingQR && !showScanner}
+        <div class="qr-display">
+          <p class="pairing-status">{pairingStatus || 'Bind incomplete. Bind again with a current Bold app.'}</p>
+          <p class="instruction">Scan the extension QR on the phone, then scan the phone response QR here. That single response includes watch-only wallet data.</p>
+          <button class="btn-primary" on:click={handlePairDevice}>
+            Bind again
+          </button>
+        </div>
+      {:else if !showPairingQR}
         <div class="logo-container" on:click={handlePairDevice} on:keypress={handlePairDevice} role="button" tabindex="0">
           <img src={logo} alt="Bold Bitcoin Logo" class="app-logo" />
           <p class="logo-hint">{pairingStatus}</p>

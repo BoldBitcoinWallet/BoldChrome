@@ -8,13 +8,24 @@ import QRCode from 'qrcode';
 import CryptoJS from 'crypto-js';
 import logo from '$lib/assets/logo.png';
 import { writable } from 'svelte/store';
-import { updateWalletFromPairing, updateAddresses } from '$lib/stores/wallet';
+import { updateWalletFromPairing, updateAddresses, importOutputDescriptor, importOutputDescriptors, clearPairingData } from '$lib/stores/wallet';
 import { psbt } from './psbt';
 import {
   parseExtensionResponse,
   isBoldBindResponse,
+  parseBoldBindQrPayload,
   getBoldBindPairingCodeStorageKey,
 } from './extensionBind';
+import { looksLikeOutputDescriptor } from './outputDescriptor';
+import {
+  sendQrNeedsAnimation,
+  urFragmentCount,
+  utf8ToUr,
+} from './sendUr';
+
+export type SendQrHandoff =
+  | { mode: 'static'; dataUrl: string; payload: string }
+  | { mode: 'animated'; payload: string; fragmentCount: number };
 
 export type QRDataType = 
   | 'pairing' 
@@ -26,7 +37,8 @@ export type QRDataType =
   | 'psbt_signed'
   | 'public_key'
   | 'bitcoin_address'
-  | 'payment_request';
+  | 'payment_request'
+  | 'output_descriptor';
 
 export interface QRData {
   type: QRDataType;
@@ -192,7 +204,6 @@ class QRService {
       status: 'awaiting_scan',
       createdAt: Date.now(),
     });
-    console.log('[QR Service] Bold bind pairing_code QR generated:', payload);
     return qrCodeDataUrl;
   }
 
@@ -266,9 +277,23 @@ class QRService {
     });
   }
 
+  /** Logo-free QR for send payloads and UR frames. */
+  async generatePlainQR(
+    payload: string,
+    errorCorrectionLevel: 'L' | 'M' = 'M',
+  ): Promise<string> {
+    return QRCode.toDataURL(payload, {
+      errorCorrectionLevel,
+      margin: 2,
+      width: 360,
+      color: { dark: '#000000', light: '#ffffff' },
+    });
+  }
+
   /**
    * Generate a simple send QR (plain pipe-separated format) intended to populate the mobile
    * send flow. Uses encodeSendBitcoinQR and sets spendingHash = sha256(qrData + Date.now()).
+   * Payloads longer than 1800 characters become animated ur:bytes frames the phone can reassemble.
    */
   async generateSendQR(
     toAddress: string,
@@ -280,7 +305,7 @@ class QRService {
     network: string = '',
     utxosJson: string = '',
     changeAddress: string = ''
-  ): Promise<{ dataUrl: string; payload: string }> {
+  ): Promise<SendQrHandoff> {
     const id = `send-${Date.now()}-${Math.random().toString(36).substring(7)}`;
 
     const basePayload = encodeSendBitcoinQR(toAddress, amountSats, feeSats, '', addressType, derivationPath, network, utxosJson, changeAddress);
@@ -288,18 +313,39 @@ class QRService {
     const payload = encodeSendBitcoinQR(toAddress, amountSats, feeSats, computedHash, addressType, derivationPath, network, utxosJson, changeAddress);
 
     try {
-      const dataUrl = await this.generateQRCode(payload);
+      if (!sendQrNeedsAnimation(payload)) {
+        const dataUrl = await this.generatePlainQR(payload, 'L');
+
+        this.currentSession.set({
+          id,
+          type: 'payment_request',
+          qrCodeDataUrl: dataUrl,
+          status: 'awaiting_scan',
+          createdAt: Date.now(),
+          result: { payload, mode: 'static' }
+        });
+
+        return { mode: 'static', dataUrl, payload };
+      }
+
+      const ur = utf8ToUr(payload);
+      if (!ur) {
+        throw new Error('Could not encode the send QR for the phone.');
+      }
+      const fragmentCount = urFragmentCount(ur);
+      if (fragmentCount < 1) {
+        throw new Error('Could not encode the send QR for the phone.');
+      }
 
       this.currentSession.set({
         id,
         type: 'payment_request',
-        qrCodeDataUrl: dataUrl,
         status: 'awaiting_scan',
         createdAt: Date.now(),
-        result: { payload }
+        result: { payload, mode: 'animated', fragmentCount }
       });
 
-      return { dataUrl, payload };
+      return { mode: 'animated', payload, fragmentCount };
     } catch (err) {
       console.error('[QR] Failed to generate send QR', err);
       throw err;
@@ -312,36 +358,27 @@ class QRService {
    */
   async processScanedQR(qrText: string): Promise<{ type: QRDataType; data: any }> {
     try {
-      console.log('[QR] Processing scanned data:', qrText.substring(0, 100) + '...');
-
-      // Bold mobile bind response (swimlanes.io): base64 67-byte response from mobile
-      if (typeof qrText === 'string' && isBoldBindResponse(qrText)) {
-        const storageKey = getBoldBindPairingCodeStorageKey();
-        const stored = await new Promise<Record<string, string | undefined>>((resolve) => {
-          chrome.storage.local.get([storageKey], (items: Record<string, string | undefined>) => {
-            resolve(items);
-          });
-        });
-        const code = stored?.[storageKey];
-        if (!code) {
-          throw new Error(
-            'No pairing code in session. Show the extension pairing QR first (pairing_code=...), then scan the mobile response.'
-          );
-        }
-        const result = parseExtensionResponse(qrText.trim(), code);
-        if (!result.valid) {
-          throw new Error(
-            'Invalid response: checksum mismatch. Ensure you scanned the QR from the Bold mobile app.'
-          );
-        }
-        const pairingData = {
-          publicKey: result.pubKey,
-          chainCode: result.chainCode,
-          deviceId: 'mobile-wallet',
-          network: 'mainnet',
-        };
-        await this.handlePairingResponse(pairingData);
+      // Combined Spec v2 bind QR: ciphertext + watch-only descriptors in one scan
+      const combinedBind = typeof qrText === 'string' ? parseBoldBindQrPayload(qrText) : null;
+      if (combinedBind) {
+        const pairingData = await this.completeBoldBind(
+          combinedBind.responseBase64,
+          combinedBind.descriptors,
+          combinedBind.activeDescriptors,
+        );
         return { type: 'pairing_response', data: pairingData };
+      }
+
+      // Bold mobile bind response: Spec v2 (35 bytes) or legacy (67 bytes)
+      if (typeof qrText === 'string' && isBoldBindResponse(qrText)) {
+        const pairingData = await this.completeBoldBind(qrText.trim(), null);
+        return { type: 'pairing_response', data: pairingData };
+      }
+
+      // Watch-only output descriptor from the phone (account xpub)
+      if (typeof qrText === 'string' && looksLikeOutputDescriptor(qrText)) {
+        const parsed = await importOutputDescriptor(qrText.trim());
+        return { type: 'output_descriptor', data: parsed };
       }
 
       // Compact encrypted pairing payload: pair:<cipherB64Url>.<ivHex>.<code>
@@ -746,6 +783,67 @@ class QRService {
     }
   }
 
+  private async readStoredPairingCode(): Promise<string> {
+    const storageKey = getBoldBindPairingCodeStorageKey();
+    const stored = await new Promise<Record<string, string | undefined>>((resolve) => {
+      chrome.storage.local.get([storageKey], (items: Record<string, string | undefined>) => {
+        resolve(items);
+      });
+    });
+    const code = stored?.[storageKey];
+    if (!code) {
+      throw new Error(
+        'No pairing code in session. Show the extension pairing QR first (pairing_code=...), then scan the mobile response.'
+      );
+    }
+    return code;
+  }
+
+  /**
+   * Finish bind from the phone response QR.
+   * Spec v2 requires watch-only descriptors in that same QR so bind stays two scans.
+   * Legacy 67-byte responses still carry master chaincode and can derive without descriptors.
+   */
+  private async completeBoldBind(
+    responseBase64: string,
+    descriptors: string[] | null,
+    activeDescriptors?: string[],
+  ) {
+    const code = await this.readStoredPairingCode();
+    const result = parseExtensionResponse(responseBase64, code);
+    if (!result.valid) {
+      throw new Error(
+        'Invalid response: checksum mismatch. Ensure you scanned the QR from the Bold mobile app.'
+      );
+    }
+
+    if (result.spec === 'v2' && !(descriptors && descriptors.length)) {
+      throw new Error(
+        'This bind QR did not include watch-only wallet data. Scan the response QR from a current Bold app.'
+      );
+    }
+
+    const pairingData = {
+      publicKey: result.pubKey,
+      chainCode: result.chainCode || undefined,
+      deviceId: 'mobile-wallet',
+      network: 'mainnet',
+      spec: result.spec,
+    };
+    await this.handlePairingResponse(pairingData);
+
+    if (descriptors && descriptors.length) {
+      try {
+        await importOutputDescriptors(descriptors, activeDescriptors);
+      } catch (error) {
+        await clearPairingData();
+        throw error;
+      }
+    }
+
+    return pairingData;
+  }
+
   private async processPairingData(input: any) {
     const candidate = input?.data ?? input;
     const decrypted = this.decryptPairingPayload(candidate);
@@ -763,7 +861,6 @@ class QRService {
    * Handle pairing response from mobile
    */
   private async handlePairingResponse(data: any) {
-    console.log('[QR] Received pairing data:', data);
     await updateWalletFromPairing(data);
   }
 

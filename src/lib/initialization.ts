@@ -5,8 +5,7 @@
 
 import { storage } from './services/storage';
 import { initializeDeviceStore } from './stores/device';
-import { initializeWalletStore, refreshWalletData } from './stores/wallet';
-import { psbt } from './services/psbt';
+import { initializeWalletStore } from './stores/wallet';
 
 export interface InitializationResult {
   success: boolean;
@@ -30,18 +29,7 @@ export async function initializeApp(): Promise<InitializationResult> {
     await initializeDeviceStore();
     await initializeWalletStore();
 
-    // Step 3: Refresh wallet data if we have an address
-    const address = await storage.get<string>('address');
-    if (address) {
-      console.log('[App] Refreshing wallet data...');
-      // Don't await - let it run in background
-      refreshWalletData().catch(err => 
-        console.error('[App] Initial wallet refresh failed:', err)
-      );
-    }
-
-    // Step 4: PSBT service is ready (no init required)
-
+    // The caller starts discovery or a single refresh after unlock and provider selection.
     console.log('[App] Initialization complete (QR-based mode)');
     return { success: true };
 
